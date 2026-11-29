@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="th" class="live remind">
+<head>
+<meta charset="utf-8">
+<title>Prism LLearn — reminder</title>
+<link rel="stylesheet" href="css/fonts.css">
+<link rel="stylesheet" href="css/style.css">
+<link rel="stylesheet" href="css/llearn.css">
+<link rel="stylesheet" href="css/live.css">
+</head>
+<body>
+<div class="rm-card" id="rm" data-tauri-drag-region>
+  <div class="rm-top" data-tauri-drag-region>
+    <div class="prism-logo small" data-tauri-drag-region><i></i><i></i><i></i><b class="lg"><svg viewBox="18 18 64 64" aria-hidden="true"><rect x="23" y="26" width="54" height="40" rx="13" fill="#fff"/><path d="M34 62 L30 76 L47 64 Z" fill="#fff"/><path d="M39.5 57 L50 34 L60.5 57 M43.6 49 H56.4" fill="none" stroke="var(--lg-deep)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg></b></div>
+    <b data-tauri-drag-region>Prism LLearn</b>
+    <span class="rm-fill" data-tauri-drag-region></span>
+    <button class="icon-btn" id="rm-x" title="ปิด"><span data-icon="x"></span></button>
+  </div>
+  <div class="rm-body" data-tauri-drag-region>
+    <div class="rm-ico" id="rm-ico"><span data-icon="cards"></span></div>
+    <div><div class="rm-title" id="rm-title"></div><div class="rm-sub" id="rm-sub"></div></div>
+  </div>
+  <div class="rm-btns">
+    <button class="pill-btn small" id="rm-later"><span data-icon="clock"></span><span>เตือนอีก 1 ชม.</span></button>
+    <button class="pill-btn small primary" id="rm-go"><span data-icon="play"></span><span>ทบทวนเลย</span></button>
+  </div>
+</div>
+<script type="module" src="js/remind.js"></script>
+</body>
+</html>

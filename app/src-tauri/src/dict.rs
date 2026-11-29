@@ -85,6 +85,9 @@ pub fn lookup_en(q: &str) -> Value {
     }
 }
 
+/// the word's own IPA from Wiktionary (entry[0]) — the voice uses it for words its lexicon does not have (g2p.rs)
+pub fn ipa_en(w: &str) -> Option<String> { let d = en()?; let v = raw(d.w.get(w)?); v.get(0)?.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()) }
+
 pub fn lookup_zh(q: &str) -> Value {
     let Some(d) = zh() else { return json!({ "ok": false, "reason": "nodict" }) };
     let w = q.trim();

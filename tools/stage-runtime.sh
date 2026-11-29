@@ -8,4 +8,7 @@ OUT="$1"
 mkdir -p "$OUT"
 cp -r app/bin/runtime/. "$OUT/"
 rm -f "$OUT"/models/*.gguf "$OUT"/models/*.part "$OUT/whisper/whisper-cli.exe"
+# AI models and the extra Chinese voices are downloaded by the app (models.rs) — never shipped, even when this PC has them
+rm -f "$OUT"/models/*.onnx "$OUT"/models/*.bz2
+rm -rf "$OUT/tts/matcha-icefall-zh-baker" "$OUT/tts/vits-melo-tts-zh_en"
 du -sh "$OUT"

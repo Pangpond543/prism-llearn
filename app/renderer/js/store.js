@@ -32,10 +32,13 @@ export async function loadState() {
   }
   return S;
 }
-let saveT = 0, saving = false, again = false;
+let saveT = 0, saving = false, again = false, locked = false;
+/** while a backup is being restored the page must not write its old data back */
+export function lockSaves(on) { locked = !!on; }
 export function save() { clearTimeout(saveT); saveT = setTimeout(saveNow, 600); }
 export async function saveNow() {
   clearTimeout(saveT);
+  if (locked) return;
   if (saving) { again = true; return; }
   saving = true;
   const text = JSON.stringify(S);
@@ -63,7 +66,7 @@ const srcT = new Map();
 export function saveSrc(id, data, now = false) {
   memSrc.set(id, data);
   clearTimeout(srcT.get(id));
-  const go = () => { const text = JSON.stringify(data); if (native) api.invoke('src:save', { id, data: text }); else try { localStorage.setItem('prism.llearn.src.' + id, text); } catch { /* */ } };
+  const go = () => { if (locked) return; const text = JSON.stringify(data); if (native) api.invoke('src:save', { id, data: text }); else try { localStorage.setItem('prism.llearn.src.' + id, text); } catch { /* */ } };
   if (now) go(); else srcT.set(id, setTimeout(go, 1500));
 }
 export async function deleteSrc(id) {

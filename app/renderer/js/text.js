@@ -73,6 +73,8 @@ export function fromJson3(text) {
   for (let i = 0; i < words.length; i++) {
     const x = words[i], nx = words[i + 1];
     if (!cur) cur = { s: x.ms, e: x.ms, t: '', w: [] };
+    // every caption event's first word comes without a leading space ("you" + "know" → "youknow"): add one (not Chinese)
+    if (!zh && cur.t && !/\s$/.test(cur.t) && /^[\w"“‘(¿¡$£€#@&]/.test(x.w)) cur.t += ' ';
     cur.t += x.w; cur.w.push([x.ms, x.w.trim()]);
     const gap = nx ? nx.ms - x.ms : 9e9;
     const len = zh ? cur.t.replace(/\s/g, '').length : cur.w.length;
@@ -84,6 +86,18 @@ export function fromJson3(text) {
     }
   }
   return cues;
+}
+/** lessons saved before the fix above have words glued across caption events ("whenyou", "ina"); each word's
+ *  timing is kept separately (c.w), so the line is rebuilt from it when only the spaces differ. Returns how many changed. */
+export function fixGlued(cues) {
+  let n = 0;
+  for (const c of cues || []) {
+    if (c.ai || c.ed || !Array.isArray(c.w) || c.w.length < 2 || HAN.test(c.t)) continue;
+    const words = c.w.map((x) => String(x[1] || '').trim()).filter(Boolean);
+    const joined = clean(words.join(' ')).replace(/ ([,.!?;:%])/g, '$1');
+    if (joined !== c.t && joined.replace(/\s+/g, '') === String(c.t).replace(/\s+/g, '')) { c.t = joined; c.th = undefined; n++; }
+  }
+  return n;
 }
 function fixEnds(cues) {
   cues.sort((a, b) => a.s - b.s);
@@ -148,22 +162,52 @@ export function article(html, url) {
   try { const b = doc.createElement('base'); b.href = url; doc.head.prepend(b); } catch { /* */ }
   let title = (doc.querySelector('title') || {}).textContent || '';
   let root = null;
-  try { const r = new window.Readability(doc.cloneNode(true), { charThreshold: 300 }).parse(); if (r && r.content) { title = r.title || title; root = new DOMParser().parseFromString(r.content, 'text/html').body; } } catch { /* fall back to the whole body */ }
-  if (!root) root = doc.body;
-  const paras = [];
+  // Readability; a short article (video pages, news briefs) gets a second try with a lower bar before the whole page
+  for (const charThreshold of [300, 80]) {
+    if (root) break;
+    try { const r = new window.Readability(doc.cloneNode(true), { charThreshold }).parse(); if (r && r.content && (r.textContent || '').trim().length > 60) { title = r.title || title; root = new DOMParser().parseFromString(r.content, 'text/html').body; } } catch { /* next */ }
+  }
+  let whole = false;
+  if (!root) { root = doc.body; whole = true; }
+  // menus, share bars, "related", cookie notes… (always for the whole page; Readability removes most of them itself)
+  const JUNK = /(^|[\s_-])(nav|navbar|menu|footer|header|share|social|breadcrumbs?|subscribe|newsletter|related|recommend|promo|advert|ads?|cookie|banner|sidebar|comments?|signup|login|toolbar|skip|tags?)([\s_-]|$)/i;
+  root.querySelectorAll('nav, header, footer, aside, form, [role=navigation], [role=menu], [role=banner], [role=contentinfo], [aria-hidden=true]').forEach((e) => e.remove());
+  if (whole) root.querySelectorAll('[class], [id]').forEach((e) => { if (e.isConnected && JUNK.test((e.getAttribute('class') || '') + ' ' + (e.getAttribute('id') || ''))) e.remove(); });
+  const paras = [], imgs = [];
+  const seen = new Set();
+  // pictures of the article (not icons / trackers): https only (the page's CSP), shown before the next paragraph
+  const pic = (img, cap) => {
+    let src = img.getAttribute('src') || '';
+    const lazy = img.getAttribute('data-src') || img.getAttribute('data-original') || '';
+    const set = (img.getAttribute('srcset') || img.getAttribute('data-srcset') || '').split(',').map((x) => x.trim().split(/\s+/)[0]).filter(Boolean);
+    if (!src || src.startsWith('data:')) src = lazy || set[set.length - 1] || '';
+    try { src = new URL(src, url).href.replace(/^http:\/\//i, 'https://'); } catch { return; }
+    const w = +(img.getAttribute('width') || 0), h = +(img.getAttribute('height') || 0);
+    if (!/^https:/.test(src) || seen.has(src) || (w && w < 120) || (h && h < 80) || /sprite|logo|icon|avatar|pixel|1x1|\.svg(\?|$)/i.test(src)) return;
+    seen.add(src);
+    imgs.push({ p: paras.length, src, alt: (img.getAttribute('alt') || '').slice(0, 200), cap: (cap || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+  };
   const walk = (el) => {
     for (const c of el.children) {
       const tag = c.tagName;
-      if (/^(SCRIPT|STYLE|NAV|FOOTER|ASIDE|FIGURE|NOSCRIPT|FORM|BUTTON|TABLE)$/.test(tag)) continue;
+      if (/^(SCRIPT|STYLE|NAV|FOOTER|ASIDE|NOSCRIPT|FORM|BUTTON|TABLE)$/.test(tag)) continue;
+      if (tag === 'IMG') { pic(c); continue; }
+      if (tag === 'FIGURE' || tag === 'PICTURE') { const im = c.querySelector('img'); if (im) pic(im, (c.querySelector('figcaption') || {}).textContent); continue; }
       if (/^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|DD|DT|FIGCAPTION|PRE)$/.test(tag)) {
+        c.querySelectorAll('img').forEach((im) => pic(im));
         const s = sentences(c.textContent || '');
-        if (s.length) paras.push({ h: /^H\d$/.test(tag), s });
+        // on a whole page, a list item of a few words with no sentence end is a menu entry ("Previous Next")
+        if (whole && tag === 'LI' && s.join(' ').split(/\s+/).length < 5 && !/[.!?。！？]/.test(s.join(''))) continue;
+        if (s.length) paras.push({ h: /^H\d$/.test(tag), k: tag === 'LI' ? 'li' : tag === 'BLOCKQUOTE' ? 'quote' : tag === 'PRE' ? 'pre' : undefined, s });
       } else if (c.children.length) walk(c);
       else { const s = sentences(c.textContent || ''); if (s.length && s.join(' ').length > 40) paras.push({ s }); }
     }
   };
   walk(root);
-  return { title: title.trim(), paras };
+  // the page shows the title itself: a first paragraph that only repeats it goes
+  const t0 = title.trim().toLowerCase();
+  if (paras.length > 1 && t0 && paras[0].s.join(' ').trim().toLowerCase() === t0) { paras.shift(); imgs.forEach((im) => { im.p = Math.max(0, im.p - 1); }); }
+  return { title: title.trim(), paras, imgs: imgs.slice(0, 40) };
 }
 export function fromPlain(text) {
   return String(text).replace(/\r/g, '').split(/\n\s*\n|\n(?=\S)/).map((p) => ({ s: sentences(p) })).filter((p) => p.s.length);

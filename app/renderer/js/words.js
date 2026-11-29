@@ -61,7 +61,7 @@ export function addCard(o) {
   if (old) { Object.assign(old, { ...o, srs: old.srs, id: old.id, c: old.c }); save(); return old; }
   const c = { id: uid(), c: Date.now(), srs: newSrs(), ...o };
   S.cards.push(c);
-  setWord(o.lang, o.head, 1);
+  if (o.kind !== 'sent') setWord(o.lang, o.head, 1); // a sentence card is not a word to highlight
   bump('n');
   bus.emit('cards');
   save();
@@ -70,50 +70,98 @@ export function addCard(o) {
 export function removeCard(id) {
   const c = S.cards.find((x) => x.id === id);
   S.cards = S.cards.filter((x) => x.id !== id);
-  if (c && wstat(c.lang, c.head) === 1) setWord(c.lang, c.head, 0);
+  if (c && c.kind !== 'sent' && wstat(c.lang, c.head) === 1) setWord(c.lang, c.head, 0);
   bus.emit('cards'); save();
 }
 
 /* ------------------------------------------------------------ voice */
+// English: Kokoro v1.0 (runtime\tts\kokoro-en, made for English, steady female voices) when installed; otherwise the
+// three English voices of v1.1. Chinese: Kokoro v1.1-zh. VOICE.en10 comes from Rust at start (tts:info).
+export const VOICE = { en10: false };
+export async function initVoice() { if (native) { const r = await api.invoke('tts:info').catch(() => null); VOICE.en10 = !!(r && r.en); } }
+function voiceArgs(lang) {
+  // Chinese: a Kokoro voice (number = speaker id) or a downloaded voice ('zhb' Baker, 'zhm' Melo — Kokoro 3 when it is gone)
+  if (lang === 'zh') { const v = S.set.voiceZh ?? 3; return typeof v === 'string' ? { model: v, sid: 0, sidk: 3 } : { model: 'zh', sid: v }; }
+  return { model: 'en', sid: S.set.voiceEn10 ?? 3, sid11: S.set.voiceEn ?? 0 };
+}
+/** offline voice for a text → { ok, url, ms } (cached as a WAV by Rust) */
+export async function ttsClip(text, lang, speed) {
+  if (!native || !text) return null;
+  const r = await api.invoke('tts:say', { text, ...voiceArgs(lang), speed: speed || S.set.speed || 1 }).catch(() => null);
+  if (r && !r.ok) api.invoke('app:log', `voice failed (${r.reason || '?'}): ${String(text).slice(0, 60)}`);
+  return r;
+}
 let audio = null;
 export async function speak(text, lang, { speed } = {}) {
   if (!text || S.set.tts === false) return false;
-  const sid = lang === 'zh' ? S.set.voiceZh : S.set.voiceEn;
-  const r = native ? await api.invoke('tts:say', { text, sid, speed: speed || S.set.speed || 1 }) : null;
+  const r = await ttsClip(text, lang, speed);
   if (r && r.ok) {
     if (audio) audio.pause();
     audio = new Audio(r.url);
     try { await audio.play(); return true; } catch { return false; }
   }
-  // no offline voice → the Windows voice if there is one for the language
+  // no offline voice → a Windows voice for the language, a woman's voice first (the first English voice on most PCs
+  // is "David", a man — that was the "man's voice now and then" the user heard)
   try {
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
-    const v = speechSynthesis.getVoices().find((x) => x.lang.toLowerCase().startsWith(lang === 'zh' ? 'zh' : 'en'));
+    const all = speechSynthesis.getVoices().filter((x) => x.lang.toLowerCase().startsWith(lang === 'zh' ? 'zh' : 'en'));
+    const v = all.find((x) => FEMALE.test(x.name)) || all.find((x) => !MALE.test(x.name)) || all[0];
     if (v) { u.voice = v; speechSynthesis.cancel(); speechSynthesis.speak(u); return true; }
   } catch { /* */ }
   if (r && r.reason === 'noengine') toast(T`เสียงอ่านในเครื่องใช้ไม่ได้ (ไม่พบไฟล์เสียงในโฟลเดอร์ runtime\\tts)`, { kind: 'err' });
   return false;
 }
+const FEMALE = /zira|aria|jenny|ava|emma|michelle|sonia|libby|hazel|susan|natasha|clara|xiaoxiao|xiaoyi|huihui|yaoyao|hanhan|female|woman/i;
+const MALE = /david|mark|guy|ryan|george|james|kangkang|yunxi|yunjian|yunyang|\bmale|\bman\b/i;
 export function stopSpeak() { if (audio) audio.pause(); try { speechSynthesis.cancel(); } catch { /* */ } }
-// Kokoro v1.1 voices (sherpa-onnx speaker ids)
+// sherpa-onnx speaker ids, read from each model's metadata (speaker_names): en10 = Kokoro v1.0 (af_alloy 0, af_aoede 1,
+// af_bella 2, af_heart 3, af_kore 5, af_nova 7, af_sarah 9, am_michael 16, bf_emma 21, bf_isabella 22, bm_george 26);
+// en / zh = Kokoro v1.1-zh (af_maple 0, af_sol 1, bf_vale 2, zf_001… = 3–57 women, zm_009… = 58–102 men).
 export const VOICES = {
+  en10: [[3, 'Heart (US, หญิง) — แนะนำ'], [2, 'Bella (US, หญิง)'], [9, 'Sarah (US, หญิง)'], [5, 'Kore (US, หญิง)'], [1, 'Aoede (US, หญิง)'], [7, 'Nova (US, หญิง)'], [21, 'Emma (UK, หญิง)'], [22, 'Isabella (UK, หญิง)'], [16, 'Michael (US, ชาย)'], [26, 'George (UK, ชาย)']],
   en: [[0, 'Maple (US, หญิง)'], [1, 'Sol (US, หญิง)'], [2, 'Vale (UK, หญิง)']],
-  zh: [[3, 'Xiaobei (หญิง)'], [4, 'Xiaoni (หญิง)'], [50, 'Yunjian (ชาย)'], [60, 'Yunxi (ชาย)']],
+  // 'zhb' / 'zhm' = downloaded voices (models.rs) — Settings offers to download them
+  zhx: [['zhb', 'Baker (หญิง, ชัด แบบผู้ประกาศ)'], ['zhm', 'Melo (หญิง, อ่านคำอังกฤษที่ปนได้)']],
+  zh: [[3, 'หญิง 1'], [4, 'หญิง 2'], [5, 'หญิง 3'], [6, 'หญิง 4'], [7, 'หญิง 5'], [50, 'หญิง 6'], [60, 'ชาย 1'], [70, 'ชาย 2']],
 };
 
 /* ------------------------------------------------------------ translation */
+// Chinese lessons can be explained in Thai, English or both (setting "แปลภาษาจีนเป็น" = S.set.zhTo th | en | both);
+// English lessons always go to Thai. A line keeps each translation in its own field: th = Thai, te = English.
+export function trTargets(lang) {
+  if (lang !== 'zh') return ['th'];
+  const m = S.set.zhTo || 'th';
+  return m === 'both' ? ['th', 'en'] : m === 'en' ? ['en'] : ['th'];
+}
+export const trField = (tgt) => (tgt === 'en' ? 'te' : 'th');
+/** what to show under a line (both = English first, then Thai) */
+export function cueTr(c, lang) {
+  if (!c) return '';
+  const t = trTargets(lang);
+  return (t.length > 1 ? ['en', 'th'] : t).map((x) => c[trField(x)]).filter(Boolean).join('\n');
+}
+export const cueHasTr = (c, lang) => trTargets(lang).every((t) => c[trField(t)]);
+/** label of the translation language(s) for buttons: ไทย / EN / ไทย+EN */
+export function trLabel(lang) { const t = trTargets(lang); return t.length > 1 ? T`ไทย+EN` : t[0] === 'en' ? 'EN' : T`ไทย`; }
 const TRQ = [];
 let trBusy = false;
-export function translate(text, src, { front = false } = {}) {
-  return new Promise((res) => { (front ? TRQ.unshift : TRQ.push).call(TRQ, { text, src, res }); pump(); });
+/** translate a text (queued, one at a time). tgt: th (default) | en */
+export function translate(text, src, { front = false, tgt = 'th' } = {}) {
+  return new Promise((res) => { (front ? TRQ.unshift : TRQ.push).call(TRQ, { text, src, tgt, res }); pump(); });
+}
+/** a line translated into every chosen language: { th?, te? } (null when the translator is not ready) */
+export async function translateAll(text, src, opts = {}) {
+  const out = {};
+  for (const t of trTargets(src)) { const r = await translate(text, src, { ...opts, tgt: t }); if (r === null) return null; out[trField(t)] = r; }
+  return out;
 }
 async function pump() {
   if (trBusy) return;
   const job = TRQ.shift();
   if (!job) return;
   trBusy = true;
-  let r = native ? await api.invoke('tr:text', { text: job.text, src: job.src, tgt: 'th' }) : { ok: false };
+  let r = native ? await api.invoke('tr:text', { text: job.text, src: job.src, tgt: job.tgt || 'th' }) : { ok: false };
   trBusy = false;
   job.res(r && r.ok ? r.text : null);
   pump();

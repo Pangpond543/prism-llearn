@@ -1,6 +1,6 @@
 [package]
 name = "prism-llearn"
-version = "1.1.0"
+version = "1.2.0"
 description = "Prism LLearn — learn English and Chinese from the videos and pages you like"
 edition = "2021"
 license = "MIT"
@@ -25,6 +25,9 @@ windows = { version = "0.61", features = [
   "Win32_Media_Audio",
   "Win32_Media_KernelStreaming",
   "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_System_Time",
   "Win32_System_JobObjects",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",

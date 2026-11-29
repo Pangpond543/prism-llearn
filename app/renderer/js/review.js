@@ -1,6 +1,6 @@
 // Review (ทบทวน): cards that are due, then new ones (limit per day). Front: the word + its sentence; Space shows the
 // meaning; 1–4 grades it (FSRS). A card made from a video can play the exact moment it came from.
-import { api, native, T, esc, $, toast, bus } from './core.js';
+import { api, native, T, esc, $, toast, bus, keyOf } from './core.js';
 import { icon } from './icons.js';
 import { S, save, bump, dayKey, setWord } from './store.js';
 import { grade, preview, isDue } from './srs.js';
@@ -73,20 +73,21 @@ function show() {
       <button class="icon-btn" id="rv-quit" title="${T`พักไว้ก่อน (Esc)`}">${icon('x')}</button></div>
     <div class="rv-card glass card ${Q.shown ? 'flip' : ''}">
       <div class="rv-kind">${c.srs.st === 0 ? `<span class="badge hot">${T`คำใหม่`}</span>` : c.srs.st === 2 ? `<span class="badge ok">${T`ทบทวน`}</span>` : `<span class="badge">${T`กำลังจำ`}</span>`}<span class="lang-chip ${c.lang}">${zh ? T`จีน` : T`อังกฤษ`}</span></div>
-      <div class="rv-word ${zh ? 'zh' : ''}">${esc(c.show || c.head)}</div>
+      ${c.kind === 'sent' ? `<div class="rv-word sent ${zh ? 'zh' : ''}">${esc(c.show)}</div>` : `<div class="rv-word ${zh ? 'zh' : ''}">${esc(c.show || c.head)}</div>`}
       ${zh && Q.shown || !zh && Q.shown ? `<div class="rv-read">${esc(c.read || '')}${c.head !== (c.show || '').toLowerCase() && !zh ? ` · ${esc(c.head)}` : ''}</div>` : ''}
       <div class="rv-tools">
         <button class="pill-btn small" id="rv-say" title="${T`ฟังเสียง (V)`}">${icon('speaker')}<span>${T`ฟัง`}</span></button>
         ${canClip ? `<button class="pill-btn small" id="rv-clip" title="${T`ฟังจากคลิปที่เจอคำนี้ (P)`}">${icon('play')}<span>${T`ฟังจากคลิป`}</span></button>` : ''}
-        ${c.ex ? `<button class="pill-btn small" id="rv-saysent" title="${T`อ่านประโยคให้ฟัง`}">${icon('wave')}<span>${T`ฟังประโยค`}</span></button>` : ''}
+        ${c.ex && c.kind !== 'sent' ? `<button class="pill-btn small" id="rv-saysent" title="${T`อ่านประโยคให้ฟัง`}">${icon('wave')}<span>${T`ฟังประโยค`}</span></button>` : ''}
       </div>
       <div class="rv-clip hidden" id="rv-clipbox"></div>
-      ${ex ? `<div class="rv-ex">${ex}</div>` : ''}
+      ${ex && c.kind !== 'sent' ? `<div class="rv-ex">${ex}</div>` : ''}
       ${Q.shown ? `<div class="rv-back">
         <div class="rv-mean" id="rv-mean" contenteditable="true" spellcheck="false" title="${T`แก้ความหมายได้ — คลิกแล้วพิมพ์`}">${esc(c.mean || '')}</div>
         ${c.en ? `<div class="rv-en muted">${esc(c.en)}</div>` : ''}
-        ${c.exTh ? `<div class="rv-exth">${esc(c.exTh)}</div>` : ''}
-        ${c.src && c.src.title ? `<button class="rv-src" id="rv-src">${icon(c.src.kind === 'yt' ? 'play' : c.src.kind === 'web' ? 'globe' : 'file')}<span>${esc(c.src.title)}</span></button>` : ''}
+        ${c.exTh && c.kind !== 'sent' ? `<div class="rv-exth">${esc(c.exTh)}</div>` : ''}
+        ${c.note ? `<div class="rv-note">${icon('edit')}<span>${esc(c.note)}</span></div>` : ''}
+        ${c.src && c.src.title ? `<button class="rv-src" id="rv-src">${icon(c.src.kind === 'yt' ? 'play' : c.src.kind === 'web' ? 'globe' : c.src.kind === 'text' ? 'doc' : 'file')}<span>${esc(c.src.title)}</span></button>` : ''}
       </div>` : ''}
     </div>
     <div class="rv-grade">${Q.shown
@@ -101,7 +102,7 @@ function show() {
   box.querySelectorAll('[data-g]').forEach((b) => { b.onclick = () => rate(+b.dataset.g); });
   const m = $('rv-mean');
   if (m) { m.onblur = () => { const v = m.textContent.trim(); if (v !== c.mean) { c.mean = v; save(); } }; m.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); m.blur(); } e.stopPropagation(); }; }
-  if (!Q.shown && S.set.revSay !== false) speak(c.show || c.head, c.lang);
+  if (!Q.shown && S.set.revSay !== false && c.kind !== 'sent') speak(c.show || c.head, c.lang);
 }
 function hl(s, w) {
   const i = s.toLowerCase().indexOf(String(w).toLowerCase());
@@ -114,6 +115,7 @@ function rate(g) {
   const wasNew = c.srs.st === 0;
   c.srs = grade(c.srs, g);
   bump('r');
+  bump(g > 1 ? 'rg' : 'rb'); // remembered / forgot — accuracy on the Stats page
   if (wasNew) bump('nr');
   if (g > 1) Q.right++;
   Q.done++;
@@ -162,10 +164,11 @@ export function reviewKey(e) {
     return false;
   }
   const c = Q.list[Q.i];
-  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!Q.shown) flip(); else if (e.key === 'Enter') rate(3); return true; }
-  if (Q.shown && /^[1-4]$/.test(e.key)) { e.preventDefault(); rate(+e.key); return true; }
-  if (e.key.toLowerCase() === 'v' && c) { e.preventDefault(); speak(c.show || c.head, c.lang); return true; }
-  if (e.key.toLowerCase() === 'p' && c) { e.preventDefault(); playClip(c); return true; }
+  const k = keyOf(e);
+  if (k === ' ' || k === 'Enter') { e.preventDefault(); if (!Q.shown) flip(); else if (k === 'Enter') rate(3); return true; }
+  if (Q.shown && /^[1-4]$/.test(k)) { e.preventDefault(); rate(+k); return true; }
+  if (k === 'v' && c) { e.preventDefault(); speak(c.show || c.head, c.lang); return true; }
+  if (k === 'p' && c) { e.preventDefault(); playClip(c); return true; }
   if (e.key === 'Escape') { e.preventDefault(); $('rv-quit').click(); return true; }
   return false;
 }

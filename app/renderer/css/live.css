@@ -43,3 +43,16 @@ html[data-theme=dark] .lv-card { color: #eef1ff; background: rgba(24, 28, 56, .9
 .lvc-th span { padding: 3px 8px; border-radius: 8px; background: rgba(255, 207, 90, .25); }
 .lvc-th span.muted { background: none; padding: 0; }
 .lvc-acts { display: flex; justify-content: flex-end; }
+
+/* the reminder card (remind.html) */
+.rm-card { position: absolute; inset: 6px; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px; border-radius: 20px;
+  background: rgba(250, 251, 255, .94); color: var(--ink); box-shadow: 0 14px 34px -12px rgba(40, 50, 100, .55), inset 0 0 0 1px rgba(255, 255, 255, .9); cursor: default; }
+html[data-theme=dark] .rm-card { background: rgba(22, 26, 52, .94); color: #f4f6ff; box-shadow: 0 14px 34px -12px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(255, 255, 255, .14); }
+.rm-top { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.rm-fill { flex: 1; align-self: stretch; }
+.rm-body { display: flex; gap: 12px; align-items: center; }
+.rm-ico { width: 44px; height: 44px; border-radius: 15px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #f7c548, #e48a1a); flex-shrink: 0; box-shadow: 0 8px 16px -8px rgba(228, 138, 26, .8); }
+.rm-ico svg { width: 22px; height: 22px; }
+.rm-title { font: 650 16px var(--font-head); }
+.rm-sub { font-size: 12.5px; opacity: .8; line-height: 1.45; margin-top: 2px; }
+.rm-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }

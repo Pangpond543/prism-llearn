@@ -88,3 +88,59 @@
   Thai and the screenshot text as their source lesson; toast "รับคำจาก Prism Shot". "เรียนใน LLearn" in Prism Shot opens the
   captured text here as a lesson. Works when LLearn was closed (they wait in the inbox).
 - One translator for both apps: whichever app loaded TranslateGemma first, the other uses it (no second model in the graphics card).
+
+## Reading view — 2026-11-29
+- Web articles and pasted text open as a page like a book: title, site · read time, level + new-word chips, contents (≥ 3
+  headings), pictures (https, captions), headings / list items / quotes, Thai under each paragraph (T), progress bar, the place
+  you stopped (`src.posI`) and "finished" (`src.done`), link to the original at the end.
+- Read aloud (Space / ▶): offline voice sentence by sentence, karaoke per word (Rust returns word weights from the phonemes),
+  next 2 sentences prepared, page follows (pauses when you scroll), voice speed select, ←/→ next sentence.
+- Point at a sentence (or right-click): read from here, highlight yellow / green / blue / pink, note (multi-line, Ctrl+Enter),
+  save as sentence card (Thai translated first), Thai of this sentence, copy. Highlights live in `S.hl` (all lessons).
+
+## Difficulty and new words — 2026-11-29
+- Chip "B1 · รู้ 91% · ท้าทาย" (known % of running words, names left out; 98 easy, 95 just right, 90 challenging; level from
+  the 90th-percentile frequency rank / HSK). Stored as `src.lvl` for Library cards.
+- New words first (chip, "คำใหม่ n" in the lesson bar, banner on first open with ≥ 8 new words): most frequent in the lesson
+  first, meaning (dictionary, or AI), reading, ×count; S keep · K known · X skip · V listen · ↑↓; "I know the rest".
+
+## Library (คลังเรียน, Ctrl+5) — 2026-11-29
+- Discover: built-in free feeds (en: VOA Learning English, VOA LE Science, News in Levels, BBC 6 Minute English (audio → lesson
+  with AI subtitles), BBC World / Technology, NPR, Guardian World, ScienceDaily; zh: BBC 中文, VOA 中文, DW 中文), own feeds
+  (RSS link or a page with RSS), source chips, "know ~n %" guessed from title + summary, read later, opened mark,
+  refresh hourly, random Simple English / Chinese Wikipedia article. Cache: src\x-feeds.json.
+- Read later (`S.lib.later`; also the clock button next to the Home paste box), All lessons (search, video/article/text,
+  sort by last / added / title / easy, level, highlights, progress, delete), Highlights & notes (search, colour, export .md).
+
+## Stats (สถิติ, Ctrl+6) — 2026-11-29
+- Tiles (known words en/zh, cards, total time, reviews + accuracy, streak, lessons), study minutes per day (goal line),
+  known words + cards over time, reviews per day, cards due in the next 30 days, card strength; 7 / 30 / 90 / 365 days.
+
+## Voice — 2026-11-29
+- English: Kokoro v1.0 (Heart default; Bella, Sarah, Kore, Aoede, Nova, Emma, Isabella; 2 male voices) with our own phonemes —
+  no word is skipped. Chinese: Kokoro v1.1-zh women 1–6, men 1–2. Changing a voice in Settings plays a sample.
+
+## Care — 2026-11-29
+- Settings: translate with context (on), daily review reminder (time), backup / restore (daily automatic zip, 14 kept; back up
+  now, export, restore from list or file).
+- Every shortcut works with the Thai keyboard layout on.
+
+## Local AI — 2026-11-29
+- **Translation language for Chinese**: Settings "แปลภาษาจีนเป็น" ไทย / อังกฤษ / ทั้งไทยและอังกฤษ; T in a Chinese lesson cycles
+  ไทย › EN › ไทย+EN › off. English lessons always translate into Thai.
+- **AI models** (Settings › เลือกรุ่น…): shows the graphics card, its memory, RAM and free disk, and for every model whether this PC
+  runs it well, a speed estimate and a recommendation. Download (resumable), pause, delete, use. The recommended translator is
+  used automatically when it is already downloaded.
+- **Ask AI** (dock ✦, Ctrl+J; Q / ✦ on a line or in the word card; sentence tools in the reading view): chat about the language
+  with Qwen3.5 on this PC. Ready-made questions (explain this sentence, examples, difference from similar words, exercise),
+  stop, copy, new chat. Answers in Thai (English when the UI is English or Chinese is set to English).
+- Ask AI also knows the learner's own things: "คำว่า 吹牛 อยู่ตรงไหนในบทนี้", "เคยเจอ anyway ในคลิปไหน", "เปิดคลิป TED", "สรุปบทนี้",
+  "การ์ดที่ต้องทวนวันนี้", "เรียนต่อเนื่องกี่วันแล้ว", "เพิ่ม/ลบการ์ดคำนี้". The steps it took show above the answer with links to
+  the lines (click = jump there). Adding or deleting a card always waits for the learner's button in the chat.
+- **Chat history** (clock button in the Ask-AI panel): every conversation is kept, grouped by day, searchable; click to read
+  and continue it, trash to delete (asks first). Last 300 kept.
+- On 8 GB cards the translator and the chat model take turns on the card (about 6–8 s to load when they swap).
+- **Chinese voice**: Kokoro voices built in; two clearer women's voices to download (Settings › เสียงจีน, or the AI models dialog):
+  Baker (standard Mandarin, news-reader style, 129 MB) and Melo (also reads English words inside Chinese, 167 MB). CPU only.
+- **Dropdowns**: every choice list uses the suite's glass dropdown (select.js, same as Prism Cam): arrows / Enter / Esc,
+  type a letter to jump.

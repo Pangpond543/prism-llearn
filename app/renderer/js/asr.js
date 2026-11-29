@@ -3,7 +3,7 @@
 import { api, native, T, esc, $, toast, bus, htmlBox } from './core.js';
 import { icon } from './icons.js';
 import { S, save, loadSrc, saveSrc } from './store.js';
-import { addCard } from './words.js';
+import { addCard, cueTr } from './words.js';
 
 export const JOBS = new Map(); // lesson id → {phase, f, eta, done, total}
 export let AST = { device: 'gpu', installed: true, best: true, fast: true };
@@ -124,7 +124,7 @@ const pad = (n, w = 2) => String(n).padStart(w, '0');
 const stamp = (ms, sep) => { ms = Math.max(0, Math.round(ms)); return `${pad(Math.floor(ms / 3600000))}:${pad(Math.floor(ms / 60000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}${sep}${pad(ms % 1000, 3)}`; };
 export async function exportSubs(src, cues, fmt, withTh) {
   if (!cues || !cues.length) return toast(T`ยังไม่มีซับให้ส่งออก`, { kind: 'err' });
-  const line = (c) => (withTh && c.th ? `${c.t}\n${c.th}` : c.t);
+  const line = (c) => (withTh && cueTr(c, src.lang) ? `${c.t}\n${cueTr(c, src.lang)}` : c.t);
   let text = '';
   if (fmt === 'srt') text = cues.map((c, i) => `${i + 1}\n${stamp(c.s, ',')} --> ${stamp(c.e, ',')}\n${line(c)}\n`).join('\n');
   else if (fmt === 'vtt') text = 'WEBVTT\n\n' + cues.map((c) => `${stamp(c.s, '.')} --> ${stamp(c.e, '.')}\n${line(c)}\n`).join('\n');

@@ -6,11 +6,15 @@
 #![allow(non_snake_case)]
 
 mod asr;
+mod care;
 mod dict;
+mod g2p;
 mod llama_share;
 mod live;
 mod media;
 mod tr;
+mod models;
+mod chat;
 mod tts;
 mod update;
 mod util;
@@ -51,7 +55,7 @@ fn win_min(window: WebviewWindow) { let _ = window.minimize(); }
 #[tauri::command]
 fn win_max(window: WebviewWindow) { let _ = if window.is_maximized().unwrap_or(false) { window.unmaximize() } else { window.maximize() }; }
 #[tauri::command]
-fn win_close(app: AppHandle) { log("quit"); tr::stop(); live::stop(); whisper::stop_all(); app.exit(0); }
+fn win_close(app: AppHandle) { log("quit"); tr::stop(); chat::stop(); live::stop(); whisper::stop_all(); app.exit(0); }
 #[tauri::command]
 fn win_full(window: WebviewWindow, a: bool) { let _ = window.set_fullscreen(a); }
 #[tauri::command]
@@ -62,7 +66,7 @@ fn app_ready(window: WebviewWindow) {
 }
 #[tauri::command]
 fn app_relaunch(app: AppHandle) {
-    tr::stop();
+    tr::stop(); chat::stop();
     if let Some(setup) = PENDING_SETUP.lock().ok().and_then(|mut p| p.take()) {
         if setup.exists() && std::process::Command::new(&setup).arg("/S").arg("/RELAUNCH").spawn().is_ok() { app.exit(0); return; }
     }
@@ -76,6 +80,7 @@ fn app_lang(a: String) { util::LANG_EN.store(a == "en", std::sync::atomic::Order
 #[tauri::command]
 fn about_info() -> Value {
     json!({ "version": env!("CARGO_PKG_VERSION"), "repo": repo(), "tauri": tauri::VERSION, "test": std::env::var("PRISM_ACT").unwrap_or_default(),
+            "review": std::env::args().any(|a| a == "--review"),
             "data": util::data_dir(), "videos": util::video_dir() })
 }
 #[tauri::command]
@@ -149,6 +154,37 @@ fn tr_warm() { tr::warm(); }
 fn tr_state() -> Value { tr::state() }
 #[tauri::command]
 fn tr_download() -> Value { tr::download() }
+// AI models (translator + chat): this PC, choices, downloads — models.rs; "ask AI" — chat.rs
+#[tauri::command(async)]
+fn ai_info() -> Value { models::info() }
+#[tauri::command(async)]
+fn ai_choose(a: Value) -> Value {
+    let (kind, id) = (a["kind"].as_str().unwrap_or(""), a["id"].as_str().unwrap_or(""));
+    if models::chosen(kind) == id { return json!({ "ok": true }); }
+    let ok = models::choose(kind, id);
+    if ok { if kind == "tr" { tr::switch(); } else { chat::switch(); } }
+    json!({ "ok": ok })
+}
+#[tauri::command]
+fn ai_download(a: Value) -> Value { models::download(a["id"].as_str().unwrap_or("")) }
+#[tauri::command]
+fn ai_pause(a: Value) { models::pause(a["id"].as_str().unwrap_or("")) }
+#[tauri::command(async)]
+fn ai_remove(a: Value) -> Value {
+    let id = a["id"].as_str().unwrap_or("");
+    // never delete the file a running server has open
+    if models::chosen("tr") == id { tr::switch(); }
+    if models::chosen("chat") == id { chat::switch(); }
+    models::remove(id)
+}
+#[tauri::command]
+fn chat_ask(a: Value) -> Value { chat::ask(&a) }
+#[tauri::command]
+fn chat_stop(a: Value) { chat::cancel(a["id"].as_u64().unwrap_or(0)) }
+#[tauri::command]
+fn chat_state() -> Value { chat::state() }
+#[tauri::command]
+fn chat_warm() { chat::warm(); }
 /// Words / texts handed over by Prism Shot (%APPDATA%\com.prism.llearn\inbox\*.json) — read once, then removed.
 #[tauri::command]
 fn inbox_take() -> Value {
@@ -168,6 +204,35 @@ fn inbox_take() -> Value {
 fn tts_say(a: Value) -> Value { tts::say(&a) }
 #[tauri::command]
 fn tts_warm() { tts::warm(); }
+#[tauri::command]
+fn tts_info() -> Value { json!({ "en": tts::has_en() }) }
+
+/* ------------------------------------------------------------ backups + reminders (care.rs) */
+#[tauri::command(async)]
+fn backup_auto() -> Value { care::auto() }
+#[tauri::command(async)]
+fn backup_now() -> Value { care::now() }
+#[tauri::command(async)]
+fn backup_list() -> Value { care::list() }
+#[tauri::command(async)]
+fn backup_export(a: String) -> Value { care::export(&a) }
+#[tauri::command(async)]
+fn backup_restore(a: Value) -> Value { care::restore(&a) }
+#[tauri::command(async)]
+fn remind_set(a: Value) -> Value { care::remind_set(&a) }
+#[tauri::command(async)]
+fn remind_check() -> Value { care::remind_check().unwrap_or(Value::Null) }
+/// the reminder window: "review now" (opens the app on Review), "later" (+1 h), "close"
+#[tauri::command]
+fn remind_act(app: AppHandle, a: String) {
+    log(&format!("remind: {a}"));
+    if a == "go" { let _ = std::process::Command::new(std::env::current_exe().unwrap_or_default()).arg("--review").spawn(); }
+    if a == "later" { care::remind_later(60); }
+    app.exit(0);
+}
+/// flash the taskbar button (a reminder arrived while the app is in the background)
+#[tauri::command]
+fn win_attention(window: WebviewWindow) { let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational)); }
 
 /* ------------------------------------------------------------ youtube / web / files */
 #[tauri::command(async)]
@@ -263,6 +328,8 @@ unsafe fn dialog(save: bool, kind: &str, name: &str) -> Option<String> {
         "csv" => vec![("CSV".into(), "*.csv".into()), (t("ทุกไฟล์", "All files").into(), "*.*".into())],
         "txt" => vec![(t("ไฟล์ข้อความ (นำเข้า Anki)", "Text file (Anki import)").into(), "*.txt".into()), (t("ทุกไฟล์", "All files").into(), "*.*".into())],
         "json" => vec![("JSON".into(), "*.json".into()), (t("ทุกไฟล์", "All files").into(), "*.*".into())],
+        "zip" => vec![(t("ไฟล์สำรอง Prism LLearn", "Prism LLearn backup").into(), "*.zip".into()), (t("ทุกไฟล์", "All files").into(), "*.*".into())],
+        "md" => vec![("Markdown".into(), "*.md".into()), (t("ไฟล์ข้อความ", "Text file").into(), "*.txt".into()), (t("ทุกไฟล์", "All files").into(), "*.*".into())],
         _ => vec![(t("ทุกไฟล์", "All files").into(), "*.*".into())],
     };
     let names: Vec<Vec<u16>> = filters.iter().map(|(n, _)| wide(n)).collect();
@@ -340,8 +407,28 @@ fn watch_page(w: &WebviewWindow) {
     });
 }
 
+/// another Prism LLearn is running (without taking the single-instance mutex)
+fn running() -> bool {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_ACCESS_RIGHTS};
+    let name = wide("Local\\PrismLLearn.single");
+    unsafe { match OpenMutexW(SYNCHRONIZATION_ACCESS_RIGHTS(0x0010_0000), false, windows::core::PCWSTR(name.as_ptr())) { Ok(h) => { let _ = windows::Win32::Foundation::CloseHandle(h); true } Err(_) => false } }
+}
+
 fn main() {
-    if std::env::var("PRISM_MULTI").is_err() && !single_instance() { return; }
+    // "--remind" (the daily scheduled task): remind only when there is something to do
+    let remind = std::env::args().any(|a| a == "--remind");
+    let mut remind_info = Value::Null;
+    if remind {
+        let info = care::remind_check();
+        log(&format!("remind: check {:?}", info));
+        let Some(info) = info.filter(|i| i["worth"] == true) else { return };
+        if running() { care::remind_inbox(&info); return; } // the open app shows it
+        remind_info = info;
+    } else if std::env::args().any(|a| a == "--review") && running() {
+        let d = util::data_dir().join("inbox"); let _ = std::fs::create_dir_all(&d);
+        let _ = std::fs::write(d.join(format!("go-{}.json", util::now_ms())), r#"{"type":"go","view":"review"}"#);
+    }
+    if !remind && std::env::var("PRISM_MULTI").is_err() && !single_instance() { return; }
     std::panic::set_hook(Box::new(|i| log(&format!("PANIC {i}"))));
     update::clean_old(&util::exe_dir());
     {
@@ -351,21 +438,37 @@ fn main() {
     }
     dict::warm();
     tr::idle_watch();
+    chat::idle_watch();
+    chat::init(Box::new(|ev, v| emit(ev, v)));
+    models::on_done(Box::new(|id| emit("ai:dl", json!({ "id": id, "done": true }))));
     asr::init(Box::new(|ev, v| emit(ev, v)));
     live::init(Box::new(|ev, v| emit(ev, v)));
     whisper::idle_watch(|slot| if slot == "live" { live::on() } else { asr::busy() });
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app_log, win_min, win_max, win_close, win_full, app_ready, app_relaunch, app_args, app_lang, about_info, about_openRepo, update_check, update_apply,
-            open_url, reveal, db_load, db_save, src_save, src_load, src_del,
-            dict_en, dict_zh, dict_zhwords, dict_top, dict_enmany, dict_zhmany, tr_text, tr_warm, tr_state, tr_download, inbox_take, tts_say, tts_warm,
+            open_url, reveal, db_load, db_save, src_save, src_load, src_del, backup_auto, backup_now, backup_list, backup_export, backup_restore, remind_set, remind_check, remind_act, win_attention,
+            dict_en, dict_zh, dict_zhwords, dict_top, dict_enmany, dict_zhmany, tr_text, tr_warm, tr_state, tr_download, ai_info, ai_choose, ai_download, ai_pause, ai_remove, chat_ask, chat_stop, chat_state, chat_warm, inbox_take, tts_say, tts_warm, tts_info,
             yt_info, yt_subs, yt_download, yt_cancel, web_get, media_open, media_sub, media_convert, media_url, fs_write, pick_open, pick_save,
             site_info, site_sub, asr_add, asr_cancel, asr_state, asr_result, asr_save, asr_drop, live_start, live_set, live_stop, live_state, live_open, live_tell, live_close
         ])
         .register_asynchronous_uri_scheme_protocol("llearn", |_ctx, req, responder| { std::thread::spawn(move || responder.respond(media::serve(&req))); })
-        .setup(|app| {
+        .setup(move |app| {
             let _ = APP.set(app.handle().clone());
-            if let Some(w) = app.get_webview_window("main") { watch_page(&w); }
+            if remind {
+                // a small card in the corner of the screen; the main window is not made at all
+                let (mut x, mut y) = (1200.0f64, 700.0f64);
+                if let Ok(Some(m)) = app.primary_monitor() { let sc = m.scale_factor(); let sz = m.size(); let pos = m.position(); x = pos.x as f64 / sc + sz.width as f64 / sc - 430.0; y = pos.y as f64 / sc + sz.height as f64 / sc - 250.0; }
+                if std::env::var("PRISM_OFFSCREEN").is_ok() { x = -32000.0; y = 0.0; } // tests: never on the user's screen
+                let q = format!("remind.html?d={}&f={}&s={}&t={}&m={}&g={}", remind_info["due"], remind_info["fresh"], remind_info["streak"], if remind_info["today"] == true { 1 } else { 0 }, remind_info["min"], remind_info["goal"]);
+                let _ = tauri::WebviewWindowBuilder::new(app, "remind", tauri::WebviewUrl::App(q.into())).title("Prism LLearn — reminder").inner_size(410.0, 190.0).position(x, y)
+                    .decorations(false).transparent(true).shadow(false).always_on_top(true).resizable(false).focused(false).skip_taskbar(false).build();
+                return Ok(());
+            }
+            // the main window is described in tauri.conf.json ("create": false) and made here, so a reminder run never loads it
+            if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() {
+                match tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg).and_then(|b| b.build()) { Ok(w) => watch_page(&w), Err(e) => log(&format!("main window: {e}")) }
+            }
             std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(6)); if let Some(w) = main_win() { if !w.is_visible().unwrap_or(true) { log("page not ready after 6 s — showing window"); let _ = w.show(); } } });
             Ok(())
         })
@@ -377,7 +480,7 @@ fn main() {
                 }
                 tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Enter { .. }) => { let _ = w.app_handle().emit("app:dragover", true); }
                 tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Leave) => { let _ = w.app_handle().emit("app:dragover", false); }
-                tauri::WindowEvent::Destroyed if w.label() == "main" => { tr::stop(); live::stop(); whisper::stop_all(); }
+                tauri::WindowEvent::Destroyed if w.label() == "main" => { tr::stop(); chat::stop(); live::stop(); whisper::stop_all(); }
                 tauri::WindowEvent::Destroyed if w.label() == "live" => { live::stop(); emit("live:state", json!({ "on": false, "closed": true })); }
                 _ => {}
             }

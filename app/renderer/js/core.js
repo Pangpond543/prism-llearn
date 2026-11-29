@@ -55,6 +55,20 @@ export const bus = {
 export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const $ = (id) => document.getElementById(id);
+/** the key as printed on an English keyboard, so shortcuts work whatever layout is on (Thai layout: K types "า",
+ *  S "ห", 1 "ๅ", - "ข"). Letters come back lower-case, digits as "1"…, other keys as e.key ("Enter", "Escape", " "). */
+export function keyOf(e) {
+  const c = e.code || '';
+  if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase();
+  if (/^Digit\d$/.test(c)) return c.slice(5);
+  if (/^Numpad\d$/.test(c)) return c.slice(6);
+  if (c === 'Minus' || c === 'NumpadSubtract') return '-';
+  if (c === 'Equal') return e.shiftKey ? '+' : '=';
+  if (c === 'NumpadAdd') return '+';
+  if (c === 'NumpadEnter') return 'Enter';
+  const k = e.key || '';
+  return k.length === 1 ? k.toLowerCase() : k;
+}
 
 /* --------------------------------------------------------------- primitives */
 export function toast(msg, opts = {}) {
@@ -70,7 +84,7 @@ export function toast(msg, opts = {}) {
   const close = () => { if (el.isConnected) { el.classList.add('out'); setTimeout(() => el.remove(), 400); } };
   $('toasts').appendChild(el);
   while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
-  setTimeout(close, opts.action ? 9000 : 4500);
+  setTimeout(close, opts.ms || (opts.action ? 9000 : 4500));
 }
 
 export function ctxMenu(x, y, items, title) {

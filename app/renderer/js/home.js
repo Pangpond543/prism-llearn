@@ -5,8 +5,12 @@ import { icon } from './icons.js';
 import { lang } from './i18n.js';
 import { S, save, dayKey, dayScore, streak, setWord, deleteSrc } from './store.js';
 import { counts } from './review.js';
-import { VOICES, speak, prepareEn, LEMMA } from './words.js';
+import { VOICES, VOICE, speak, prepareEn, LEMMA } from './words.js';
 import { renderQueue, AST, openLive } from './asr.js';
+import { setRemind, backupDialog } from './care.js';
+import { aiModels, voiceDownload } from './ai.js';
+import { selectOpen } from './select.js';
+import { remember } from './core.js';
 
 const MON_TH = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
 const MON_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -158,40 +162,75 @@ export async function renderStatus() {
   const box = $('status');
   const tr = native ? await api.invoke('tr:state') : { state: 'browser' };
   const trTxt = { ready: T`พร้อม${tr.gpu === false ? ' (CPU)' : T(' (การ์ดจอ)')}`, loading: T`กำลังโหลดโมเดล…`, off: T`พร้อม (เปิดเมื่อใช้)`, fail: T`ใช้ไม่ได้`, nomodel: T`ยังไม่มีตัวแปล`, downloading: T`กำลังโหลด ${Math.round((tr.f || 0) * 100)}%`, dlfail: tr.error === 'disk' ? T`ที่ในดิสก์ไม่พอ — ต้องว่างอย่างน้อย 3 GB` : T`โหลดไม่สำเร็จ — ตรวจอินเทอร์เน็ตแล้วกดโหลดต่อ`, browser: '—' }[tr.state] || tr.state;
-  const trBtn = tr.state === 'nomodel' || tr.state === 'dlfail' ? `<button class="pill-btn small primary" id="set-trdl" title="${T`โหลดครั้งเดียวจาก Hugging Face (ฟรี) แล้วแปลได้ในเครื่องตลอดไป`}">${icon('download')}<span>${tr.f > 0.01 ? T`โหลดต่อ (2.5 GB)` : T`โหลดตัวแปล (2.5 GB ฟรี)`}</span></button>` : '';
+  const gbs = (b) => (b / 1e9).toFixed(1).replace(/\.0$/, '') + ' GB';
+  const trBtn = tr.state === 'nomodel' || tr.state === 'dlfail' ? `<button class="pill-btn small primary" id="set-trdl" title="${T`โหลดครั้งเดียวจาก Hugging Face (ฟรี) แล้วแปลได้ในเครื่องตลอดไป`}">${icon('download')}<span>${tr.f > 0.01 ? T`โหลดต่อ (${gbs(tr.size || 2.5e9)})` : T`โหลดตัวแปล (${gbs(tr.size || 2.5e9)} ฟรี)`}</span></button>` : '';
+  const ch = native ? await api.invoke('chat:state') : { state: 'browser' };
+  const chTxt = { ready: T`พร้อม`, loading: T`กำลังโหลด…`, off: T`พร้อม (เปิดเมื่อถาม)`, fail: T`ใช้ไม่ได้`, nomodel: T`ยังไม่ได้โหลด`, downloading: T`กำลังโหลด ${Math.round((ch.f || 0) * 100)}%`, dlfail: T`โหลดไม่สำเร็จ`, browser: '—' }[ch.state] || ch.state;
+  const MN = { tr4: '4B', tr12s: '12B', tr12: '12B', chat4: '4B', chat9: '9B' };
   const as = native ? await api.invoke('asr:state') : { installed: false };
   const ai = !as.installed ? { cls: 'nomodel', txt: T`ไม่พบตัวฟังเสียง` } : !as.best && !as.fast ? { cls: 'nomodel', txt: T`ไม่พบโมเดล` } : { cls: 'ready', txt: as.device === 'cpu' ? T`พร้อม (CPU)` : T`พร้อม (การ์ดจอ)` };
-  const vo = (l) => (VOICES[l] || []).map(([id, n]) => `<option value="${id}" ${(l === 'zh' ? S.set.voiceZh : S.set.voiceEn) === id ? 'selected' : ''}>${esc(T(n))}</option>`).join('');
+  const cur = (l) => (l === 'zh' ? S.set.voiceZh ?? 3 : VOICE.en10 ? S.set.voiceEn10 ?? 3 : S.set.voiceEn ?? 0);
+  const vo = (l) => (VOICES[l === 'en' && VOICE.en10 ? 'en10' : l] || []).map(([id, n]) => `<option value="${id}" ${cur(l) === id ? 'selected' : ''}>${esc(T(n))}</option>`).join('');
+  // Chinese: the downloaded voices first (or what they cost to download), then Kokoro's
+  const aiInfo = native ? await api.invoke('ai:info').catch(() => null) : null;
+  const vinfo = (id) => aiInfo && aiInfo.list.find((m) => m.id === id);
+  const hasV = (id) => { const m = vinfo(id); return !!(m && m.dl.st === 'have'); };
+  // the voice that really plays: a downloaded voice that was deleted falls back to Kokoro 3 (as Rust does)
+  const zhNow = typeof cur('zh') === 'string' && !hasV(cur('zh')) ? 3 : cur('zh');
+  const voZh = () => `<optgroup label="${T`เสียงคมชัด (โหลดเพิ่ม)`}">${VOICES.zhx.map(([id, n]) => { const m = vinfo(id), dl = m && m.dl.st === 'downloading'; return `<option value="${id}" ${zhNow === id ? 'selected' : ''}>${esc(T(n))}${hasV(id) ? '' : dl ? ` — ${T`กำลังโหลด`} ${Math.round(m.dl.f * 100)}%` : m ? ` — ${T`โหลด ${Math.round(m.size / 1e6)} MB`}` : ''}</option>`; }).join('')}</optgroup>`
+    + `<optgroup label="Kokoro">${VOICES.zh.map(([id, n]) => `<option value="${id}" ${zhNow === id ? 'selected' : ''}>${esc(T(n))}</option>`).join('')}</optgroup>`;
+  // an open dropdown must not be rebuilt under the learner's hand (download progress repaints every second)
+  if (selectOpen()) { clearTimeout(renderStatus.t); renderStatus.t = setTimeout(() => { if ($('status')) renderStatus(); }, 1000); return; }
   box.innerHTML = `
     <h3>${T`ตั้งค่า`}</h3>
-    <div class="set-row"><span>${icon('lang')}${T`แปลภาษาในเครื่อง`}</span><b class="st-${tr.state}">${esc(trTxt)}</b>${trBtn}</div>${tr.state === 'downloading' ? `<div class="progress" id="trdl-bar"><i style="width:${Math.round((tr.f || 0) * 100)}%"></i></div>` : ''}
+    <div class="set-row"><span>${icon('lang')}${T`แปลภาษาในเครื่อง`}${tr.model && !trBtn ? `<small class="muted"> · ${MN[tr.model] || ''}</small>` : ''}</span>${trBtn || `<b class="st-${tr.state}">${esc(trTxt)}</b>`}</div>${tr.state === 'downloading' ? `<div class="progress" id="trdl-bar"><i style="width:${Math.round((tr.f || 0) * 100)}%"></i></div>` : ''}
+    <div class="set-row"><span>${icon('sparkle')}${T`AI ตอบคำถาม`}${ch.model ? `<small class="muted"> · Qwen3.5 ${MN[ch.model] || ''}</small>` : ''}</span><b class="st-${ch.state === 'nomodel' || ch.state === 'dlfail' ? 'nomodel' : ch.state}">${esc(chTxt)}</b></div>
+    <div class="set-row"><span>${icon('gpu')}${T`โมเดล AI (ดูว่าเครื่องไหวแค่ไหน)`}</span><button class="pill-btn small" id="set-aim">${T`เลือกรุ่น…`}</button></div>
+    <div class="set-row"><span>${icon('lang')}${T`แปลภาษาจีนเป็น`}</span><select id="set-zhto">${[['th', T`ไทย`], ['en', T`อังกฤษ`], ['both', T`ทั้งไทยและอังกฤษ`]].map(([v, n]) => `<option value="${v}" ${(S.set.zhTo || 'th') === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
     <div class="set-row"><span>${icon('sparkle')}${T`AI ทำซับ`}</span><b class="st-${ai.cls}">${esc(ai.txt)}</b></div>
     <div class="set-row"><span>${icon('sparkle')}${T`ทำซับเองเมื่อคลิปไม่มีซับ`}</span><input type="checkbox" id="set-aiauto" ${S.set.aiAuto !== false ? 'checked' : ''}></div>
     <div class="set-row"><span>${icon('gpu')}${T`โหมดทำซับ`}</span><select id="set-aimode"><option value="best" ${S.set.aiMode !== 'fast' ? 'selected' : ''}>${T`แม่นยำ (large-v3-turbo)`}</option><option value="fast" ${S.set.aiMode === 'fast' ? 'selected' : ''}>${T`เร็ว (small · เบาเครื่อง)`}</option></select></div>
     <div class="set-row"><span>${icon('ear')}${T`ซับสดจากเสียงในคอม`}</span><button class="pill-btn small" id="set-live">${T`เปิด`}</button></div>
     <div class="set-row"><span>${icon('doc')}${T`เก็บซับสดเป็นบทเรียน`}</span><input type="checkbox" id="set-livesave" ${S.set.liveSave !== false ? 'checked' : ''}></div>
     <div class="set-row"><span>${icon('speaker')}${T`เสียงอังกฤษ`}</span><select id="set-ven">${vo('en')}</select><button class="icon-btn" data-test="en" title="${T`ลองฟัง`}">${icon('play')}</button></div>
-    <div class="set-row"><span>${icon('speaker')}${T`เสียงจีน`}</span><select id="set-vzh">${vo('zh')}</select><button class="icon-btn" data-test="zh" title="${T`ลองฟัง`}">${icon('play')}</button></div>
+    <div class="set-row"><span>${icon('speaker')}${T`เสียงจีน`}</span><select id="set-vzh">${voZh()}</select><button class="icon-btn" data-test="zh" title="${T`ลองฟัง`}">${icon('play')}</button></div>
     <div class="set-row"><span>${icon('clock')}${T`ความเร็วเสียงอ่าน`}</span><select id="set-speed">${[0.7, 0.8, 0.9, 1, 1.1, 1.2].map((v) => `<option value="${v}" ${(S.set.speed || 1) === v ? 'selected' : ''}>${v}×</option>`).join('')}</select></div>
     <div class="set-row"><span>${icon('cards')}${T`คำใหม่ต่อวัน`}</span><select id="set-new">${[5, 10, 20, 30, 50, 100].map((v) => `<option value="${v}" ${(S.set.newPerDay || 30) === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     <div class="set-row"><span>${icon('wave')}${T`อ่านออกเสียงเมื่อคลิกคำ`}</span><input type="checkbox" id="set-autosay" ${S.set.autoSay !== false ? 'checked' : ''}></div>
+    <div class="set-row"><span>${icon('lang')}${T`แปลไทยแบบเห็นบริบท (ทีละ 2–3 บรรทัด)`}</span><input type="checkbox" id="set-trctx" ${S.set.trCtx !== false ? 'checked' : ''}></div>
+    <div class="set-row"><span>${icon('clock')}${T`เตือนให้ทบทวนทุกวัน`}</span><input type="time" id="set-rmtime" value="${esc((S.set.remind && S.set.remind.time) || '20:00')}" ${S.set.remind && S.set.remind.on ? '' : 'disabled'}><input type="checkbox" id="set-remind" ${S.set.remind && S.set.remind.on ? 'checked' : ''}></div>
+    <div class="set-row"><span>${icon('shield')}${T`สำรอง / กู้คืนข้อมูล`}</span><button class="pill-btn small" id="set-backup">${T`จัดการ…`}</button></div>
     <div class="set-row"><span>${icon('target')}${T`วัดระดับคำศัพท์`}</span><button class="pill-btn small" data-place="en">${T`อังกฤษ`}</button><button class="pill-btn small" data-place="zh">${T`จีน`}</button></div>`;
   const dl = $('set-trdl');
   if (dl) dl.onclick = async () => { dl.disabled = true; const r = await api.invoke('tr:download'); if (r && r.reason === 'disk') toast(T`ที่ในดิสก์ไม่พอ — ต้องว่างอย่างน้อย 3 GB`, { kind: 'err' }); renderStatus(); };
   // while the translator downloads, refresh this card every second (stops by itself when done)
   clearTimeout(renderStatus.t);
-  if (tr.state === 'downloading') renderStatus.t = setTimeout(() => { if ($('status')) renderStatus(); }, 1000);
+  if (tr.state === 'downloading' || ch.state === 'downloading' || (aiInfo && aiInfo.list.some((m) => m.kind === 'voice' && m.dl.st === 'downloading'))) renderStatus.t = setTimeout(() => { if ($('status')) renderStatus(); }, 1000);
   else if (renderStatus.was === 'downloading' && tr.state !== 'dlfail') toast(T`โหลดตัวแปลเสร็จแล้ว — แปลไทยได้เลย`);
   renderStatus.was = tr.state;
-  $('set-ven').onchange = (e) => { S.set.voiceEn = +e.target.value; save(); };
-  $('set-vzh').onchange = (e) => { S.set.voiceZh = +e.target.value; save(); };
+  $('set-ven').onchange = (e) => { if (VOICE.en10) S.set.voiceEn10 = +e.target.value; else S.set.voiceEn = +e.target.value; save(); speak('Hello! Let’s learn English together.', 'en'); };
+  $('set-vzh').onchange = async (e) => {
+    const v = e.target.value;
+    if (/^\d+$/.test(v)) { S.set.voiceZh = +v; save(); return speak('你好，我们一起学中文吧。', 'zh'); }
+    const m = vinfo(v);
+    if (m && m.dl.st === 'have') { S.set.voiceZh = v; save(); return speak('你好，我们一起学中文吧。', 'zh'); }
+    renderStatus(); // back to the voice in use until the download is done
+    if (m) voiceDownload(m, () => renderStatus());
+  };
   $('set-speed').onchange = (e) => { S.set.speed = +e.target.value; save(); };
+  $('set-aim').onclick = async () => { await aiModels(); renderStatus(); };
+  $('set-zhto').onchange = (e) => { S.set.zhTo = e.target.value; remember('ll.zhTo', S.set.zhTo); save(); bus.emit('tr-mode'); toast(T`ภาษาจีนจะแปลเป็น${e.target.selectedOptions[0].textContent}`); };
   $('set-new').onchange = (e) => { S.set.newPerDay = +e.target.value; save(); };
   $('set-autosay').onchange = (e) => { S.set.autoSay = e.target.checked; save(); };
   $('set-aiauto').onchange = (e) => { S.set.aiAuto = e.target.checked; save(); };
   $('set-aimode').onchange = (e) => { S.set.aiMode = e.target.value; save(); };
   $('set-livesave').onchange = (e) => { S.set.liveSave = e.target.checked; save(); };
   $('set-live').onclick = () => openLive();
+  $('set-trctx').onchange = (e) => { S.set.trCtx = e.target.checked; save(); };
+  $('set-remind').onchange = (e) => { $('set-rmtime').disabled = !e.target.checked; setRemind(e.target.checked, $('set-rmtime').value); };
+  $('set-rmtime').onchange = (e) => { if ($('set-remind').checked) setRemind(true, e.target.value); };
+  $('set-rmtime').onkeydown = (e) => e.stopPropagation();
+  $('set-backup').onclick = () => backupDialog();
   box.querySelectorAll('[data-test]').forEach((b) => { b.onclick = () => speak(b.dataset.test === 'zh' ? '你好，我们一起学中文吧。' : 'Hello! Let’s learn English together.', b.dataset.test); });
   box.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => placement(b.dataset.place); });
 }

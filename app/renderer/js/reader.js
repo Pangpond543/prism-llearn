@@ -1,15 +1,18 @@
 // The lesson page: a YouTube video / video file / web page with its lines. Every word is clickable and coloured by
 // what the learner knows; Thai under each line (translated offline in the background); repeat / auto-pause / speed;
 // "listen and type" (dictation); keep the video for offline.
-import { api, native, T, esc, $, toast, bus, confirmBox, promptBox } from './core.js';
+import { api, native, T, esc, $, toast, bus, confirmBox, promptBox, keyOf } from './core.js';
 import { icon } from './icons.js';
 import { S, save, loadSrc, saveSrc, setPlaying, bump, setWord, wstat, uid } from './store.js';
-import { tokenize, fromJson3, fromSubText, decode, article, fromPlain, guessLang, zhReady, fmtTime, HAN } from './text.js';
-import { prepareEn, prepareZh, wordClass, headOf, PINYIN, translate, clearTranslateQueue, speak, stopSpeak } from './words.js';
+import { tokenize, fromJson3, fromSubText, decode, article, fromPlain, guessLang, zhReady, fmtTime, HAN, fixGlued } from './text.js';
+import { prepareEn, prepareZh, wordClass, headOf, PINYIN, translate, clearTranslateQueue, speak, stopSpeak, cueTr, cueHasTr, trTargets, trField, trLabel } from './words.js';
+const trOf = (c) => cueTr(c, R && R.src.lang);
 import { openWord, closeWord, wordOpen } from './popup.js';
 import { YTPlayer, VideoPlayer } from './players.js';
 import { JOBS, startAi, cancelAi, redoRange, canAi, phaseText, exportSubs, aiDialog, setOpenKey, openLive, AST } from './asr.js';
 import { ctxMenu } from './core.js';
+import { isReading, renderBook, paintTh, wireBook, onScroll as bookScroll, restorePos, toggleRead, readFrom, stopRead, reading as bookReading, hideTools, refreshMeta, scrollToSent } from './book.js';
+import { measure, comfort, preLearn, preBanner, wireBanner } from './level.js';
 
 let R = null; // { src, d, player, idx, loop, kind }
 let raf = 0;
@@ -158,7 +161,7 @@ async function openWeb(url) {
     if (await openSite(url, { quietFail: true })) return;
     if (!a.paras.length) return toast(T`ไม่พบเนื้อหาที่อ่านได้ในหน้านี้`, { kind: 'err' });
   }
-  return addReading('web', a.title || r.url, a.paras, r.url);
+  return addReading('web', a.title || r.url, a.paras, r.url, true, a.imgs);
 }
 export async function openText(text, title) {
   const paras = fromPlain(text);
@@ -171,15 +174,16 @@ export function addTextSource(text, title) {
   if (!paras.length) return null;
   return addReading('text', title || paras[0].s[0].slice(0, 60), paras, '', false);
 }
-function addReading(kind, title, paras, url, open = true) {
+function addReading(kind, title, paras, url, open = true, imgs = []) {
   const id = (kind === 'web' ? 'w-' : 't-') + hashStr(url || paras.map((p) => p.s.join(' ')).join('\n').slice(0, 4000));
   const cues = [];
-  paras.forEach((p, pi) => p.s.forEach((t) => cues.push({ t, p: pi, h: p.h ? 1 : 0 })));
+  paras.forEach((p, pi) => p.s.forEach((t) => cues.push({ t, p: pi, h: p.h ? 1 : 0, ...(p.k ? { k: p.k } : {}) })));
   const lang = guessLang(cues.slice(0, 40).map((c) => c.t).join(' '));
   const src = { id, kind, title, url, lang, added: Date.now(), last: Date.now(), pos: 0 };
   S.sources = [src, ...S.sources.filter((s) => s.id !== id)];
-  saveSrc(id, { cues }, true);
+  saveSrc(id, imgs && imgs.length ? { cues, imgs } : { cues }, true);
   save();
+  bus.emit('sources');
   return open ? openSource(id) : src;
 }
 
@@ -237,6 +241,7 @@ export async function openSource(id) {
   if (!src) return;
   const d = await loadSrc(id);
   if (!d) return toast(T`ไม่พบข้อมูลบทเรียนนี้`, { kind: 'err' });
+  if ((src.kind === 'yt' || src.kind === 'site') && src.track !== 'ai' && fixGlued(d.cues)) saveSrc(id, d, true); // words glued by the old caption reader
   let aiNext;
   if (native && src.track === 'ai' && (aiRunning(id) || !d.cues.length)) {
     // AI lines: the finished result, or what is heard so far while the job still runs (Rust has the truth)
@@ -261,7 +266,9 @@ export async function openSource(id) {
   renderCtrl();
   // translations: start the engine now so the first lines come quickly
   if (S.set.showTh) { if (native) api.invoke('tr:warm'); queueTranslations(); }
-  if (src.pos) { const i = d.cues.findIndex((c) => (c.s || 0) >= src.pos - 500); if (i >= 0) setIdx(i, true); }
+  if (isReading(R)) restorePos(R);
+  else if (src.pos) { const i = d.cues.findIndex((c) => (c.s || 0) >= src.pos - 500); if (i >= 0) setIdx(i, true); }
+  renderBanner();
   updateStats();
   cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
 }
@@ -283,8 +290,10 @@ function close(clearUi = true) {
     save();
   }
   clearTranslateQueue();
+  stopRead(); hideTools();
   stopSpeak();
   closeWord();
+  const bn = $('lr-banner'); if (bn) bn.innerHTML = '';
   setPlaying(false);
   R = null;
   if (clearUi) { $('lr').classList.add('hidden'); $('lr-empty').classList.remove('hidden'); bus.emit('open-lesson', null); }
@@ -366,14 +375,15 @@ function tokHtml(t, ci, ti) {
   const inner = py ? `<ruby>${esc(t.t)}<rt>${esc(py)}</rt></ruby>` : esc(t.t);
   return `<span class="tok ${cls}" data-c="${ci}" data-t="${ti}">${inner}</span>`;
 }
-const lineHtml = (c, ci) => c._tok.map((t, ti) => tokHtml(t, ci, ti)).join('');
+export const lineHtml = (c, ci) => c._tok.map((t, ti) => tokHtml(t, ci, ti)).join('');
 function renderList() {
+  if (isReading(R) && R.d.cues.length) { renderBook(R); markSel(); return; }
   const list = $('lr-lines'), timed = R.kind !== 'web' && R.kind !== 'text';
   const out = [];
   let lastP = -1;
   R.d.cues.forEach((c, i) => {
     if (!timed && c.p !== lastP) { if (lastP >= 0) out.push('</div>'); out.push(`<div class="para${c.h ? ' head' : ''}">`); lastP = c.p; }
-    out.push(`<div class="cue${timed ? '' : ' sent'}" data-i="${i}">${timed ? `<button class="cue-time" data-seek="${i}" title="${T`เล่นจากบรรทัดนี้`}">${fmtTime(c.s)}</button>` : `<button class="cue-say" data-say="${i}" title="${T`อ่านประโยคนี้ให้ฟัง`}">${icon('speaker')}</button>`}<div class="cue-body"><div class="cue-t">${lineHtml(c, i)}</div><div class="cue-th">${c.th ? esc(c.th) : ''}</div></div><button class="cue-ok" data-known="${i}" title="${T`รู้ทุกคำในบรรทัดนี้แล้ว`}">${icon('check')}</button></div>`);
+    out.push(`<div class="cue${timed ? '' : ' sent'}" data-i="${i}">${timed ? `<button class="cue-time" data-seek="${i}" title="${T`เล่นจากบรรทัดนี้`}">${fmtTime(c.s)}</button>` : `<button class="cue-say" data-say="${i}" title="${T`อ่านประโยคนี้ให้ฟัง`}">${icon('speaker')}</button>`}<div class="cue-body"><div class="cue-t">${lineHtml(c, i)}</div><div class="cue-th">${esc(trOf(c))}</div></div><button class="cue-ask" data-ask="${i}" title="${T`ถาม AI เรื่องบรรทัดนี้ (Q)`}">${icon('sparkle')}</button><button class="cue-ok" data-known="${i}" title="${T`รู้ทุกคำในบรรทัดนี้แล้ว`}">${icon('check')}</button></div>`);
   });
   if (!timed && lastP >= 0) out.push('</div>');
   list.innerHTML = out.join('') || aiPanel();
@@ -386,8 +396,8 @@ const aiRunning = (id) => JOBS.has(id) || (S.asrQ || []).some((x) => x.key === i
 /** lines from Rust: finished → all of them; still running → what is heard so far (+ the next piece to expect) */
 async function aiLines(id, d) {
   const r = await api.invoke('asr:result', id);
-  const old = new Map(d.cues.map((c) => [c.t, c.th]));
-  const keepTh = (cs) => cs.map((c) => ({ ...c, th: c.th || old.get(c.t) || undefined }));
+  const old = new Map(d.cues.map((c) => [c.t, c]));
+  const keepTh = (cs) => cs.map((c) => ({ ...c, th: c.th || (old.get(c.t) || {}).th || undefined, te: c.te || (old.get(c.t) || {}).te || undefined }));
   if (r && r.ok && r.cues && !aiRunning(id)) { if (r.cues.length) d.cues = keepTh(r.cues); return { next: undefined }; }
   if (r && r.partial) { d.cues = keepTh(r.partial); return { next: r.done }; }
   if (aiRunning(id)) { d.cues = []; return { next: 0 }; }
@@ -488,8 +498,8 @@ bus.on('asr-done', async (p) => {
   if (p.ok && R.src.track === 'ai') {
     const cs = p.cues || [];
     if (d.cues.length !== cs.length || d.cues.some((c, i) => c.t !== cs[i].t)) {
-      const old = new Map(d.cues.map((c) => [c.t, c.th]));
-      const nc = cs.map((c) => ({ ...c, th: old.get(c.t) || undefined }));
+      const old = new Map(d.cues.map((c) => [c.t, c]));
+      const nc = cs.map((c) => ({ ...c, th: (old.get(c.t) || {}).th || undefined, te: (old.get(c.t) || {}).te || undefined }));
       await prepCues(nc);
       if (!R || R.d !== d) return;
       d.cues = nc;
@@ -572,7 +582,7 @@ function finishEdit(keep) {
   if (keep && c && ta && text !== c.t) {
     pushUndo();
     if (!text) R.d.cues.splice(i, 1);
-    else { c.t = text; c.th = undefined; c.w = undefined; c.ed = 1; }
+    else { c.t = text; c.th = undefined; c.te = undefined; c.w = undefined; c.ed = 1; }
     commit();
     return;
   }
@@ -659,6 +669,7 @@ function refreshWords() {
     if (!t) return;
     el.className = 'tok ' + wordClass(t);
   });
+  if (isReading(R)) refreshMeta(R);
   updateStats();
 }
 bus.on('words', refreshWords);
@@ -675,14 +686,31 @@ function updateStats() {
     const cl = wordClass(t);
     if (cl === 'w-new') nNew++; else if (cl === 'w-learn') nLearn++;
   }
-  const done = R.d.cues.filter((c) => c.th).length;
-  $('lr-stats').innerHTML = `<span class="st-new" title="${T`คำที่ยังไม่รู้ในบทนี้`}"><i></i>${T`คำใหม่ ${nNew}`}</span><span class="st-learn"><i></i>${T`กำลังจำ ${nLearn}`}</span>`
+  const done = R.d.cues.filter((c) => cueHasTr(c, R.src.lang)).length;
+  let lv = '';
+  if (!isReading(R) && R.d.cues.length && R.d.cues[0]._tok) {
+    const m = measure(R.d.cues, R.src.lang);
+    if (m.total) {
+      const [cls, name] = comfort(m.pct);
+      const l = { c: m.level, k: Math.round(m.pct), n: m.news.length };
+      if (!R.src.lvl || R.src.lvl.k !== l.k || R.src.lvl.n !== l.n || R.src.lvl.c !== l.c) { R.src.lvl = l; save(); }
+      lv = `<button class="st-lv lv-${cls}" data-pre="1" title="${T`คุณรู้ ${Math.round(m.pct)}% ของคำในบทนี้ — กดเพื่อดูคำใหม่ก่อนเรียน`}">${icon('target')}<span>${m.level ? esc(m.level) + ' · ' : ''}${T`รู้ ${Math.round(m.pct)}%`} · ${esc(name)}</span></button>`;
+    }
+  }
+  $('lr-stats').innerHTML = lv + `<button class="st-new" data-pre="1" title="${T`คำที่ยังไม่รู้ในบทนี้ — กดเพื่อดูรายการ`}"><i></i>${T`คำใหม่ ${nNew}`}</button><span class="st-learn"><i></i>${T`กำลังจำ ${nLearn}`}</span>`
     + (S.set.showTh && R.d.cues.length ? `<span class="st-tr" title="${T`แปลด้วย TranslateGemma ในเครื่อง`}">${done < R.d.cues.length ? `<b class="spin"></b>` : icon('check')}${T`แปลแล้ว ${done}/${R.d.cues.length}`}</span>` : '')
     + (JOBS.has(R.src.id) && R.d.cues.length ? `<span class="st-ai" title="${T`AI ในเครื่องกำลังทำซับ`}">${icon('sparkle')}<span>${esc(phaseText(JOBS.get(R.src.id)))}</span><button class="st-x" data-stx="1" title="${T`ยกเลิก`}">${icon('x')}</button></span>`
       : R.src.track === 'ai' && R.d.cues.length ? `<span class="st-ai done" title="${T`ซับนี้ AI ในเครื่องทำ — คำที่ขีดเส้นประคือคำที่ AI ไม่แน่ใจ แก้ได้ด้วยปุ่ม AI › แก้ซับ`}">${icon('sparkle')}<span>${T`ซับ AI`}</span></span>` : '')
     + (R.sel ? `<span class="st-sel">${T`เลือก ${R.sel.b - R.sel.a + 1} บรรทัด`}<button class="pill-btn small primary" data-sel="redo">${icon('sparkle')}<span>${T`ให้ AI ฟังใหม่`}</span></button><button class="pill-btn small" data-sel="x">${T`ยกเลิก`}</button></span>` : '');
   const stx = $('lr-stats').querySelector('[data-stx]'); if (stx) stx.onclick = () => cancelAi(R.src.id);
+  $('lr-stats').querySelectorAll('[data-pre]').forEach((b) => { b.onclick = () => preLearn(); });
   $('lr-stats').querySelectorAll('[data-sel]').forEach((b) => { b.onclick = () => { if (b.dataset.sel === 'redo' && R.sel) redoLines(R.sel.a, R.sel.b); else clearSel(); }; });
+}
+
+function renderBanner() {
+  const bn = $('lr-banner'); if (!bn || !R) return;
+  bn.innerHTML = preBanner(R);
+  wireBanner(R);
 }
 
 /* ------------------------------------------------------------ current line */
@@ -707,7 +735,7 @@ function renderCap() {
   const c = R.d.cues[R.idx];
   if (R.dict) return renderDictation();
   cap.style.setProperty('--cap-font', (S.set.subFont || 21) + 'px');
-  cap.innerHTML = c ? `<div class="cap-t">${lineHtml(c, R.idx)}</div>${S.set.showTh ? `<div class="cap-th">${c.th ? esc(c.th) : ''}</div>` : ''}` : `<div class="cap-t muted">${R.d.cues.length ? T`กดเล่นคลิป หรือคลิกบรรทัดด้านขวา` : ''}</div>`;
+  cap.innerHTML = c ? `<div class="cap-t">${lineHtml(c, R.idx)}</div>${S.set.showTh ? `<div class="cap-th">${esc(trOf(c))}</div>` : ''}` : `<div class="cap-t muted">${R.d.cues.length ? T`กดเล่นคลิป หรือคลิกบรรทัดด้านขวา` : ''}</div>`;
 }
 let lastSave = 0;
 function tick() {
@@ -740,71 +768,103 @@ export function playCue(i, { stop = true } = {}) {
   if (!R) return;
   const c = R.d.cues[i];
   if (!c) return;
-  if (R.kind === 'web' || R.kind === 'text') { setIdx(i, false); return speak(c.t, R.src.lang); }
+  if (isReading(R)) return readFrom(R, i);
   if (!R.player) return;
   setIdx(i, true);
   R.player.seek(c.s);
   R.player.play();
   R.stopAt = stop ? i : null;
 }
-const step = (d) => { if (!R) return; const i = Math.max(0, Math.min(R.d.cues.length - 1, (R.idx < 0 ? 0 : R.idx) + d)); if (R.kind === 'web' || R.kind === 'text') { setIdx(i); speak(R.d.cues[i].t, R.src.lang); } else playCue(i, { stop: S.set.autoPause }); };
+const step = (d) => {
+  if (!R) return;
+  const i = Math.max(0, Math.min(R.d.cues.length - 1, (R.idx < 0 ? 0 : R.idx) + d));
+  if (isReading(R)) { if (bookReading()) readFrom(R, i); else { setIdx(i); scrollToSent(i); speak(R.d.cues[i].t, R.src.lang); } }
+  else playCue(i, { stop: S.set.autoPause });
+};
 export function togglePlay() {
   if (!R) return;
-  if (R.kind === 'web' || R.kind === 'text') return readAloud();
+  if (isReading(R)) return toggleRead(R);
   if (!R.player) return;
   if (R.player.playing()) R.player.pause(); else { R.stopAt = null; R.player.play(); }
 }
-let reading = false;
-async function readAloud() {
-  // read the page aloud sentence by sentence with the offline voice
-  if (reading) { reading = false; stopSpeak(); renderPlayBtn(); return; }
-  reading = true; renderPlayBtn();
-  for (let i = Math.max(0, R.idx); reading && R && i < R.d.cues.length; i++) {
-    setIdx(i, true);
-    setPlaying(true);
-    const ok = await speakWait(R.d.cues[i].t, R.src.lang);
-    if (!ok) break;
-  }
-  reading = false; setPlaying(false); renderPlayBtn();
-}
-function speakWait(text, lang) {
-  return new Promise((res) => {
-    api.invoke('tts:say', { text, sid: lang === 'zh' ? S.set.voiceZh : S.set.voiceEn, speed: S.set.speed || 1 }).then((r) => {
-      if (!r || !r.ok || !reading) return res(false);
-      const a = new Audio(r.url);
-      a.onended = () => res(true); a.onerror = () => res(false);
-      stopRead = () => { a.pause(); res(false); };
-      a.play().catch(() => res(false));
-    });
-  });
-}
-let stopRead = () => {};
+bus.on('book-reading', () => renderPlayBtn());
 
 /* ------------------------------------------------------------ translations (background, current line first) */
 let trRun = 0;
+// while the ask-AI panel is open on a card that holds one model at a time, the background queue waits — otherwise every
+// translated line would push the chat model out of the card and the next question would wait for it to load again
+let trPaused = false;
+bus.on('ai-panel', (p) => { trPaused = !!(p.open && p.swap); });
+bus.on('tr-mode', () => trModeChanged());
 function queueTranslations() {
   const run = ++trRun;
   const src = R.src, d = R.d;
-  const order = () => { const i = Math.max(0, R && R.d === d ? R.idx : 0); return d.cues.map((c, k) => k).filter((k) => !d.cues[k].th).sort((a, b) => (a >= i ? a - i : 1e6 + i - a) - (b >= i ? b - i : 1e6 + i - b)); };
+  const lg = src.lang === 'zh' ? 'zh' : 'en';
+  const tgts = trTargets(lg);
+  const missing = (c) => tgts.find((t) => !c[trField(t)]);
+  const order = () => { const i = Math.max(0, R && R.d === d ? R.idx : 0); return d.cues.map((c, k) => k).filter((k) => missing(d.cues[k])).sort((a, b) => (a >= i ? a - i : 1e6 + i - a) - (b >= i ? b - i : 1e6 + i - b)); };
   (async () => {
     let fails = 0;
     while (run === trRun && R && R.d === d) {
+      if (trPaused) { await new Promise((r) => setTimeout(r, 600)); continue; }
       const next = order()[0];
       if (next === undefined) break;
-      const c = d.cues[next];
-      const th = await translate(c.t, src.lang === 'zh' ? 'zh' : 'en');
-      if (run !== trRun || !R || R.d !== d) return;
-      if (th === null) { if (++fails > 2) { toast(T`ตัวแปลภาษาในเครื่องยังไม่พร้อม — ดูได้ที่หน้าแรก > สถานะ`, { kind: 'err' }); break; } await new Promise((r) => setTimeout(r, 1500)); continue; }
-      c.th = th;
-      const el = document.querySelector(`#lr-lines .cue[data-i="${next}"] .cue-th`);
-      if (el) el.textContent = th;
-      if (next === R.idx) renderCap();
+      const tgt = missing(d.cues[next]), f = trField(tgt);
+      const group = trGroup(d, next, f);
+      let ths = null;
+      if (group.length > 1) {
+        // several lines in one go: the translator sees the whole thought ("long trunks" → งวง, not กางเกง)
+        const out = await translate(group.map((k) => d.cues[k].t.replace(/\n/g, ' ')).join('\n'), lg, { tgt });
+        if (run !== trRun || !R || R.d !== d) return;
+        const parts = out === null ? null : String(out).split(/\n+/).map((x) => x.trim()).filter(Boolean);
+        if (parts && parts.length === group.length) ths = parts;
+        else if (out === null) ths = null;
+        else { const one = await translate(d.cues[next].t, lg, { tgt }); if (run !== trRun || !R || R.d !== d) return; ths = one === null ? null : [one]; group.length = 1; }
+      } else {
+        const one = await translate(d.cues[next].t, lg, { tgt });
+        if (run !== trRun || !R || R.d !== d) return;
+        ths = one === null ? null : [one];
+      }
+      if (ths === null) { if (++fails > 2) { toast(T`ตัวแปลภาษาในเครื่องยังไม่พร้อม — ดูได้ที่หน้าแรก > สถานะ`, { kind: 'err' }); break; } await new Promise((r) => setTimeout(r, 1500)); continue; }
+      group.forEach((k, j) => {
+        d.cues[k][f] = ths[j];
+        const el = document.querySelector(`#lr-lines .cue[data-i="${k}"] .cue-th`);
+        if (el) el.textContent = trOf(d.cues[k]);
+        paintTh(k, d.cues[k], lg);
+        if (k === R.idx) renderCap();
+      });
       saveSrc(src.id, stripTok(d));
       updateStats();
     }
   })();
 }
+/** the translation language changed (T key or Settings): redraw what shows and translate what is missing */
+export function trModeChanged() {
+  if (!R) return;
+  if (isReading(R)) renderBook(R); else renderList();
+  $('lr-lines').classList.toggle('no-th', !S.set.showTh);
+  renderCap(); renderCtrl(); setIdxForce();
+  if (S.set.showTh) queueTranslations();
+  updateStats();
+}
 function prioritise() { /* order() reads R.idx each round, so the line being watched is always translated next */ }
+/** lines translated together with line k: the next untranslated lines of the same thought (same paragraph / no long
+ *  pause), up to 3 lines or ~260 characters. Setting "แปลแบบเห็นบริบท" (on by default). */
+function trGroup(d, k, f = 'th') {
+  const g = [k];
+  if (S.set.trCtx === false) return g;
+  let len = d.cues[k].t.length;
+  for (let j = k + 1; j < d.cues.length && g.length < 3; j++) {
+    const a = d.cues[j - 1], c = d.cues[j];
+    if (c[f] || !c.t.trim()) break;
+    if (a.p !== undefined && c.p !== a.p) break;
+    if (a.e !== undefined && c.s !== undefined && c.s - a.e > 2500) break;
+    if (len + c.t.length > 260) break;
+    if (/[.!?。！？]["”’)]?$/.test(a.t.trim()) && g.length >= 2) break;
+    len += c.t.length; g.push(j);
+  }
+  return g;
+}
 
 /* ------------------------------------------------------------ dictation: listen and type */
 function startDictation(on) {
@@ -840,7 +900,7 @@ function renderDictation() {
     const exp = zh ? normZh(c.t) : normEn(c.t), got = zh ? normZh(d.typed) : normEn(d.typed);
     const ok = diff(exp, got);
     const score = exp.length ? ok.filter(Boolean).length / exp.length : 1;
-    res = `<div class="dict-res"><div class="dict-score ${score >= 0.9 ? 'good' : score >= 0.6 ? 'mid' : 'bad'}">${Math.round(score * 100)}%</div><div class="dict-exp">${exp.map((w, k) => `<span class="${ok[k] ? 'ok' : 'miss'}">${esc(w)}</span>`).join(zh ? '' : ' ')}</div><div class="cap-t">${lineHtml(c, d.i)}</div>${c.th ? `<div class="cap-th">${esc(c.th)}</div>` : ''}</div>`;
+    res = `<div class="dict-res"><div class="dict-score ${score >= 0.9 ? 'good' : score >= 0.6 ? 'mid' : 'bad'}">${Math.round(score * 100)}%</div><div class="dict-exp">${exp.map((w, k) => `<span class="${ok[k] ? 'ok' : 'miss'}">${esc(w)}</span>`).join(zh ? '' : ' ')}</div><div class="cap-t">${lineHtml(c, d.i)}</div>${trOf(c) ? `<div class="cap-th">${esc(trOf(c))}</div>` : ''}</div>`;
   }
   cap.innerHTML = `<div class="dict"><div class="dict-head"><b>${T`ฟังแล้วพิมพ์ตาม`}</b><span class="muted">${T`บรรทัด ${d.i + 1}/${R.d.cues.length}`}</span><span class="ed-fill"></span>
       <button class="pill-btn small" id="dict-replay" title="${T`ฟังอีกครั้ง (Tab)`}">${icon('replay')}<span>${T`ฟังซ้ำ`}</span><kbd>Tab</kbd></button>
@@ -859,7 +919,7 @@ function renderDictation() {
     else if (e.key === 'Enter' && d.state === 'check') { e.preventDefault(); if (e.shiftKey) { d.state = 'type'; d.typed = ''; d.hint = false; renderDictation(); dictPlay(); } else dictNext(1); }
     else if (e.key === 'ArrowRight' && e.ctrlKey) { e.preventDefault(); dictNext(1); }
     else if (e.key === 'ArrowLeft' && e.ctrlKey) { e.preventDefault(); dictNext(-1); }
-    else if (e.key.toLowerCase() === 'h' && e.ctrlKey) { e.preventDefault(); d.hint = !d.hint; renderDictation(); }
+    else if (keyOf(e) === 'h' && e.ctrlKey) { e.preventDefault(); d.hint = !d.hint; renderDictation(); }
     else if (e.key === 'Escape') { e.preventDefault(); startDictation(false); }
   };
   $('dict-replay').onclick = () => dictPlay();
@@ -878,7 +938,7 @@ function dictNext(k) {
 /* ------------------------------------------------------------ controls */
 function renderPlayBtn() {
   const b = $('lr-play'); if (!b) return;
-  const on = R && (R.kind === 'web' || R.kind === 'text' ? reading : R.player && R.player.playing());
+  const on = R && (isReading(R) ? bookReading() : R.player && R.player.playing());
   b.innerHTML = icon(on ? 'pause' : 'play');
 }
 function renderCtrl() {
@@ -895,8 +955,10 @@ function renderCtrl() {
     <button class="ctl-tog ${S.set.autoPause ? 'on' : ''}" data-c="autopause" title="${T`หยุดทุกครั้งที่จบบรรทัด (A)`}">${icon('pause')}<span>${T`หยุดทีละบรรทัด`}</span></button>
     <button class="ctl-tog ${R.dict ? 'on' : ''}" data-c="dict" title="${T`ฝึกฟัง: ซ่อนซับ ฟังแล้วพิมพ์ตาม (D)`}">${icon('type')}<span>${T`ฟังแล้วพิมพ์`}</span></button>
     <label class="ctl-sel" title="${T`ความเร็ว`}">${icon('clock')}<select id="lr-rate">${[0.5, 0.65, 0.75, 0.85, 1, 1.25, 1.5].map((r) => `<option value="${r}" ${r === rate ? 'selected' : ''}>${r}×</option>`).join('')}</select></label>`}
+    ${reading2 ? `<label class="ctl-sel" title="${T`ความเร็วเสียงอ่าน`}">${icon('clock')}<select id="lr-vspeed">${[0.7, 0.8, 0.9, 1, 1.1, 1.2].map((r) => `<option value="${r}" ${r === (S.set.speed || 1) ? 'selected' : ''}>${r}×</option>`).join('')}</select></label>
+    <span class="ctl-hint muted">${T`ชี้ที่ประโยค = ไฮไลต์ · โน้ต · เก็บการ์ด · อ่านจากตรงนี้`}</span>` : ''}
     <span class="ed-fill"></span>
-    <button class="ctl-tog ${S.set.showTh ? 'on' : ''}" data-c="th" title="${T`แสดงคำแปลไทยใต้บรรทัด (T)`}"><b class="ctl-th">ไทย</b></button>
+    <button class="ctl-tog ${S.set.showTh ? 'on' : ''}" data-c="th" title="${R.src.lang === 'zh' ? T`คำแปลใต้บรรทัด — กด T ซ้ำเพื่อสลับ ไทย › อังกฤษ › ทั้งสอง › ปิด` : T`แสดงคำแปลไทยใต้บรรทัด (T)`}"><b class="ctl-th">${S.set.showTh ? trLabel(R.src.lang) : T`ไทย`}</b></button>
     ${R.src.lang === 'zh' ? `<button class="ctl-tog ${S.set.pinyin ? 'on' : ''}" data-c="pinyin" title="${T`แสดงพินอินบนตัวจีน`}"><b class="ctl-th">pīn</b></button>` : ''}
     <button class="icon-btn" data-c="font-" title="${T`ตัวอักษรเล็กลง (-)`}">${icon('minus')}</button>
     <button class="icon-btn" data-c="font+" title="${T`ตัวอักษรใหญ่ขึ้น (+)`}">${icon('plus')}</button>
@@ -907,6 +969,7 @@ function renderCtrl() {
     ${R.src.url ? `<button class="icon-btn" data-c="web" title="${T`เปิดในเบราว์เซอร์`}">${icon('open')}</button>` : ''}`;
   renderPlayBtn();
   $('lr-ctrl').querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => ctl(b.dataset.c); });
+  const vs = $('lr-vspeed'); if (vs) vs.onchange = () => { S.set.speed = +vs.value; save(); if (bookReading()) readFrom(R, Math.max(0, R.idx)); };
   const rs = $('lr-rate'); if (rs) rs.onchange = () => { S.set.rate = +rs.value; if (R.player) R.player.setRate(S.set.rate); save(); };
   const ts = $('lr-track'); if (ts) ts.onchange = async () => {
     if (ts.value === 'ai') return useAi({});
@@ -978,9 +1041,17 @@ async function ctl(c) {
   else if (c === 'loop') { R.loop = !R.loop; if (R.loop && R.idx >= 0 && R.player && !R.player.playing()) playCue(R.idx, { stop: false }); renderCtrl(); }
   else if (c === 'autopause') { S.set.autoPause = !S.set.autoPause; save(); renderCtrl(); }
   else if (c === 'dict') startDictation(!R.dict);
-  else if (c === 'th') { S.set.showTh = !S.set.showTh; save(); $('lr-lines').classList.toggle('no-th', !S.set.showTh); renderCap(); renderCtrl(); if (S.set.showTh) queueTranslations(); updateStats(); }
+  else if (c === 'th') {
+    // Chinese: ไทย → อังกฤษ → ทั้งสอง → ปิด (the setting "แปลภาษาจีนเป็น" follows); English: on / off
+    if (R.src.lang === 'zh' && S.set.showTh) {
+      const m = S.set.zhTo || 'th';
+      if (m === 'both') S.set.showTh = false; else S.set.zhTo = m === 'th' ? 'en' : 'both';
+    } else S.set.showTh = !S.set.showTh;
+    save(); trModeChanged();
+    if (R.src.lang === 'zh') toast(S.set.showTh ? T`คำแปล: ${trLabel('zh')}` : T`ปิดคำแปล`, { ms: 1400 });
+  }
   else if (c === 'pinyin') { S.set.pinyin = !S.set.pinyin; save(); renderList(); renderCap(); renderCtrl(); setIdxForce(); }
-  else if (c === 'font+' || c === 'font-') { S.set.subFont = Math.max(14, Math.min(40, (S.set.subFont || 21) + (c === 'font+' ? 2 : -2))); save(); renderCap(); $('lr-lines').style.setProperty('--sub-font', S.set.subFont - 4 + 'px'); }
+  else if (c === 'font+' || c === 'font-') { S.set.subFont = Math.max(14, Math.min(40, (S.set.subFont || 21) + (c === 'font+' ? 2 : -2))); save(); renderCap(); $('lr-lines').style.setProperty('--sub-font', S.set.subFont - (isReading(R) ? 2 : 4) + 'px'); }
   else if (c === 'web') api.invoke('open:url', R.src.url);
   else if (c === 'subfile') { const p = await api.invoke('pick:open', 'sub'); if (p) loadSubFile(p); }
   else if (c === 'download') { dl.set(R.src.vid, 0); renderCtrl(); const r = await api.invoke('yt:download', { id: R.src.vid, title: R.src.title }); if (!r || !r.ok) { dl.delete(R.src.vid); renderCtrl(); toast(T`เริ่มโหลดไม่ได้`, { kind: 'err' }); } }
@@ -1001,14 +1072,17 @@ function wireList() {
     if (R && R.edit && R.kind !== 'web' && R.kind !== 'text') { const cue = e.target.closest('.cue'); if (cue && e.target.closest('.cue-body')) return startEdit(+cue.dataset.i); }
     const tok = e.target.closest('.tok');
     if (tok && !getSelection().toString().trim()) return clickTok(tok);
+    const ask = e.target.closest('[data-ask]');
+    if (ask) return askLine(+ask.dataset.ask);
     const b = e.target.closest('[data-seek],[data-say],[data-known]');
     if (b && b.dataset.seek !== undefined) { if (e.shiftKey && canAi(R.src) && !JOBS.has(R.src.id)) { getSelection().removeAllRanges(); return selectTo(+b.dataset.seek); } clearSel(); return playCue(+b.dataset.seek, { stop: S.set.autoPause }); }
-    if (b && b.dataset.say !== undefined) { setIdx(+b.dataset.say, false); return speak(R.d.cues[+b.dataset.say].t, R.src.lang); }
+    if (b && b.dataset.say !== undefined) return readFrom(R, +b.dataset.say);
     if (b && b.dataset.known !== undefined) return knowLine(+b.dataset.known);
     const cue = e.target.closest('.cue');
     if (cue && !e.target.closest('.cue-th') && R.kind !== 'web' && R.kind !== 'text') playCue(+cue.dataset.i, { stop: S.set.autoPause });
   });
-  list.addEventListener('scroll', () => { R && (R.userScroll = true); clearTimeout(list._t); list._t = setTimeout(() => { if (R) R.userScroll = false; }, 2500); }, { passive: true });
+  list.addEventListener('scroll', () => { R && (R.userScroll = true); clearTimeout(list._t); list._t = setTimeout(() => { if (R) R.userScroll = false; }, 2500); if (isReading(R)) bookScroll(R); }, { passive: true });
+  wireBook();
   $('lr-cap').addEventListener('click', (e) => { const tok = e.target.closest('.tok'); if (tok && !getSelection().toString().trim()) clickTok(tok); });
   // select several words with the mouse → look up the phrase ("run into", "加油站")
   for (const box of [list, $('lr-cap')]) box.addEventListener('mouseup', () => setTimeout(() => {
@@ -1027,15 +1101,23 @@ function clickTok(el) {
   const ci = +el.dataset.c, c = R.d.cues[ci], t = c && c._tok[+el.dataset.t];
   if (!t) return;
   if (R.player && R.player.playing() && R.kind !== 'web') R.player.pause();
-  if (reading) { reading = false; stopRead(); stopSpeak(); renderPlayBtn(); }
+  if (bookReading()) stopRead();
+  hideTools();
   openPop(t.t, ci, el, t.lang, headOf(t));
 }
 function openPop(text, ci, anchor, lang, head) {
   const c = R.d.cues[ci];
   const src = R.src;
-  openWord({ lang, surface: text, head, sentence: c.t, sentTh: c.th || null, anchor,
-    src: { id: src.id, kind: src.kind, t0: c.s, t1: c.e, title: src.title, vid: src.vid || null },
+  openWord({ lang, surface: text, head, sentence: c.t, sentTh: c.th || null, sentEn: c.te || null, anchor,
+    src: { id: src.id, kind: src.kind, t0: c.s, t1: c.e, title: src.title, vid: src.vid || null, ...(isReading(R) ? { i: ci } : {}) },
     onPlay: () => playCue(ci) });
+}
+/** "ask AI" about a line: the panel opens and explains it (ai.js) */
+export function askLine(i) {
+  const c = R && R.d.cues[i];
+  if (!c) return;
+  if (R.player && R.player.playing() && R.kind !== 'web') R.player.pause();
+  bus.emit('ai-ask', { kind: 'sent', lang: R.src.lang, sentence: c.t, tr: c.te || c.th || '', title: R.src.title });
 }
 function knowLine(i) {
   const c = R.d.cues[i];
@@ -1045,19 +1127,20 @@ function knowLine(i) {
 
 /* ------------------------------------------------------------ keys (lesson page) */
 export function lessonKey(e) {
-  if (R && e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.closest('input, textarea, select') && R.undo.length) { e.preventDefault(); undoEdit(); return true; }
+  if (R && e.ctrlKey && !e.shiftKey && keyOf(e) === 'z' && !e.target.closest('input, textarea, select') && R.undo.length) { e.preventDefault(); undoEdit(); return true; }
   if (R && e.key === 'Escape' && !e.target.closest('input, textarea, select') && (clearSel() || (R.edit && (toggleEdit(false), true)))) { e.preventDefault(); return true; }
   if (!R || e.target.closest('input, textarea, select') || e.ctrlKey || e.altKey || e.metaKey) return false;
-  const k = e.key;
+  const k = keyOf(e);
   const run = (f) => { e.preventDefault(); f(); return true; };
   if (k === ' ') return run(togglePlay);
   if (k === 'ArrowLeft') return run(() => step(-1));
   if (k === 'ArrowRight') return run(() => step(1));
-  const l = k.toLowerCase();
+  const l = k;
   if (l === 'r') return run(() => ctl('loop'));
   if (l === 'a') return run(() => ctl('autopause'));
   if (l === 'd') return run(() => ctl('dict'));
   if (l === 't') return run(() => ctl('th'));
+  if (l === 'q' && R.d.cues.length) return run(() => askLine(Math.max(0, R.idx)));
   if (l === 'e' && R.kind !== 'web' && R.kind !== 'text' && R.d.cues.length) return run(() => toggleEdit());
   if (k === '+' || k === '=') return run(() => ctl('font+'));
   if (k === '-') return run(() => ctl('font-'));

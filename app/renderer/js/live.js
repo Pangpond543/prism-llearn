@@ -38,9 +38,17 @@ async function addLine(p) {
   render();
   if (opt.th) translateLine(l);
 }
+// Chinese lines follow the main window's "แปลภาษาจีนเป็น" (th | en | both — kept in localStorage 'll.zhTo')
 async function translateLine(l) {
-  const r = await api.invoke('tr:text', { text: l.t, src: l.lang === 'zh' ? 'zh' : 'en', tgt: 'th' });
-  l.th = r && r.ok ? r.text : null;
+  const zh = l.lang === 'zh';
+  const m = zh ? recall('ll.zhTo', 'th') : 'th';
+  const tgts = m === 'both' ? ['en', 'th'] : [m === 'en' ? 'en' : 'th'];
+  const out = [];
+  for (const tgt of tgts) {
+    const r = await api.invoke('tr:text', { text: l.t, src: zh ? 'zh' : 'en', tgt });
+    if (r && r.ok && r.text) out.push(r.text);
+  }
+  l.th = out.length ? out.join('\n') : null;
   render();
 }
 
@@ -53,6 +61,8 @@ function thaiOf(r) {
   return out;
 }
 let card = null;
+// the main window's voice choice is not shared with this window: English = Heart (Kokoro v1.0, falls back to Maple), Chinese = woman 1
+const liveVoice = (lg) => (lg === 'zh' ? { model: 'zh', sid: 3 } : { model: 'en', sid: 3, sid11: 0 });
 async function openCard(el) {
   const l = lines[+el.dataset.l], t = l && l.toks[+el.dataset.t];
   if (!t) return;
@@ -74,12 +84,12 @@ async function openCard(el) {
     <div class="lvc-acts"><button class="pill-btn small primary" data-c="keep">${icon('plus')}<span>${T`เก็บเป็นบัตรคำ`}</span></button></div>`;
   box.querySelectorAll('[data-c]').forEach((b) => { b.onclick = () => cardAct(b.dataset.c); });
   place(el);
-  api.invoke('tts:say', { text: t.t, sid: lg === 'zh' ? 3 : 0, speed: 1 }).then((x) => { if (x && x.ok && card && card.t === t) new Audio(x.url).play().catch(() => {}); });
+  api.invoke('tts:say', { text: t.t, ...liveVoice(lg), speed: 1 }).then((x) => { if (x && x.ok && card && card.t === t) new Audio(x.url).play().catch(() => {}); });
 }
 function cardAct(c) {
   if (!card) return;
   if (c === 'x') { $('lv-card').classList.add('hidden'); card = null; return; }
-  if (c === 'say') api.invoke('tts:say', { text: card.t.t, sid: card.lg === 'zh' ? 3 : 0, speed: 1 }).then((x) => { if (x && x.ok) new Audio(x.url).play().catch(() => {}); });
+  if (c === 'say') api.invoke('tts:say', { text: card.t.t, ...liveVoice(card.lg), speed: 1 }).then((x) => { if (x && x.ok) new Audio(x.url).play().catch(() => {}); });
   if (c === 'keep') {
     const d = card.data || {};
     api.invoke('live:tell', { act: 'card', lang: card.lg, head: d.head || card.t.t, surface: card.t.t, read: d.read, mean: d.mean, en: d.en, ex: card.l.t, exTh: card.l.th || '' });

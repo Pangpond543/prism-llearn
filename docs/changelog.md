@@ -1,5 +1,80 @@
 # Prism LLearn — changelog
 
+- 2026-11-29 — **1.2.0 released; glass dropdowns** (the user: "ปรับแถบ select ที่ไม่ได้ตกแต่งทั้งหมด ให้เหมือนกับ Prism Cam
+  แล้วก็ ออกเวอร์ชั่นใหม่"). Prism Cam's `select.js` ported (Settings card, lesson speed / voice speed / subtitle track,
+  library sort): the native select stays hidden as the value, a frosted list replaces Windows' popup, light / dark / classic,
+  keyboard. The settings card no longer repaints while a list is open (download progress repaints every second). 1.2.0 also
+  carries the 1.1.1 fixes, which were committed but never released. Notes: docs/release-notes-1.2.0.md.
+- 2026-11-29 — **Ask AI can look into the learner's lessons and cards + chat history** (the user: "ให้ Qwen AI สามารถดูบทเรียนใน
+  Prism ได้ทั้งหมด … เข้าบทเรียนนี้ได้ ค้นหาคำนี้ในบทเรียนนี้ เห็นคำในการ์ด" + "ถ้าลบการ์ดก็ต้องมียืนยัน" + "ประวัติการคุยกับ Ai เป็น
+  section"). Qwen gets 8 tools (agent.js, run in the page; chat.rs passes `tools` to llama-server and joins the streamed tool-call
+  pieces into `calls` on ai:done): find_lessons, search_text, read_lines, open_lesson, find_cards, add_card, delete_card,
+  study_stats. Each step shows in the answer ("ค้น 吹牛 ในบทเรียนนี้ → เจอ 2 ที่") with clickable lines; add / delete a card
+  shows a confirm box in the chat (delete in red) — nothing changes without the learner's button. Up to 5 tool rounds per
+  question. Conversations are saved to `src\_chats.json` (inside backups), history view = clock button in the panel: grouped by
+  วันนี้ / เมื่อวาน / 7 วัน / 30 วัน / เก่ากว่านั้น, search, open and continue, delete (asks). Tested first with 20 questions on
+  Qwen3.5 9B: 11 / 20 with a plain prompt (it made up streaks, counts and first lines), 20 / 20 with the "you can see nothing
+  yourself" rules; ~1 s per tool decision. In the app: search in a lesson / all lessons, open a lesson by name, add (yes),
+  delete (no → "ยังไม่ได้ลบ"), stats, reopen a saved chat + "เปิดอันแรก" — TH / EN, light / dark. New test act `ask:<text>`.
+- 2026-11-29 — **Downloadable Chinese women's voices: Baker + Melo** (the user, after listening to the samples: "เอามาทั้ง B และ C
+  ให้ผู้ใช้สามารถเลือกโหลดได้"). Settings › เสียงจีน lists "เสียงคมชัด (โหลดเพิ่ม)" — picking one asks, downloads (sherpa-onnx GitHub
+  releases), unpacks with Windows' tar.exe into runtime\tts\, switches to it and plays a sample. Also in the AI models dialog
+  (section "เสียงจีนคมชัด": download / use / delete). Baker = Matcha icefall zh-baker (75 MB) + vocos-22khz vocoder (54 MB, in
+  runtime\models, fetched right after); Melo = vits-melo-tts-zh_en (167 MB). Both run on the CPU (tts.rs `open_extra`, Matcha /
+  VITS structs). A deleted or broken voice falls back to Kokoro 3. Not pre-installed on the user's PC (they wanted to choose).
+  Tested in a separate runtime folder: both downloaded, unpacked, spoke a full sentence (Baker 2.3 s, Melo 4.7 s on first use
+  incl. loading), delete removed the folder and the setting fell back. Release staging drops downloaded models / voices.
+- 2026-11-29 — **Chinese → English, local AI models picked for this PC, "ask AI" chat** (the user: "translate Chinese into
+  English too, adjustable — some people know English better", "a clearer Chinese woman's voice", "TranslateGemma 12B as the
+  translator, Qwen as the explain button, a chat about the language", "let Prism work out from the graphics card and RAM what
+  this PC can run and recommend it").
+  (1) **แปลภาษาจีนเป็น ไทย / อังกฤษ / ทั้งสอง** (Settings, or T in a Chinese lesson cycles ไทย › EN › ไทย+EN › off). Lines keep
+  each translation in its own field (`th`, `te`), so switching never re-translates. Word card in English mode: CC-CEDICT senses
+  become the main meanings, "ในประโยคนี้" matched against the English sentence. Live subtitles, reading view, notes, export follow.
+  (2) **AI models dialog** (Settings › เลือกรุ่น…, gear in the ask panel): graphics card + VRAM (registry qwMemorySize), RAM, free
+  disk; every model gets "ไหวสบาย / ช้าลง / CPU / ไม่ไหว", speed vs the fast one, "แนะนำสำหรับเครื่องนี้"; download / pause / resume /
+  delete. Translators: TranslateGemma 4B, 12B Q3_K_L (8 GB cards), 12B Q4_K_M (10 GB+). Chat: Qwen3.5 4B / 9B.
+  (3) **Ask AI** (dock button, Ctrl+J, Q on a line or in the word card, ✦ on each line / sentence tools): Qwen3.5 in its own
+  llama-server (`chat.rs`), thinking off, answers streamed (ai:tok). Knows the sentence / word / translation being looked at.
+  (4) **Swap on small cards**: when translator + chat model don't fit together (RX 6600 8 GB), asking unloads the translator and
+  translating unloads the chat model (lock order BUSY → GEN); the lesson's background translation waits while the panel is open.
+  Measured on the user's RX 6600: 4B 0.4 s / line, 12B Q3_K_L 1.9 s, 12B Q4_K_M 2.4 s; Qwen3.5 9B ~34 tokens/s, loads in 5.7 s.
+  12B translates idioms better (别吹牛了 → "stop boasting"; 4B said "don't lie"); its stray "。" / "ครับ/ค่ะ" are removed (`tidy`).
+  Qwen3.5 9B chosen over Qwen3 8B (Qwen3 got 吹牛 and 了 wrong). 12B Q3_K_L + Qwen3.5 9B were put in runtime\models for the user.
+  (5) Chinese voice samples for the user to choose from: `voice-samples/ฟังเสียงจีน.html` (Kokoro voices + Matcha Baker + MeloTTS)
+  — not in the app yet.
+- 2026-11-29 — **fixes the user reported + big reading / library update** (the user: words stuck together in subtitles,
+  K / S do nothing, a man's voice now and then, "make the web part a big program", "propose many features").
+  Fixes:
+  (1) **Words glued in YouTube auto captions** ("youknow", "whenyou", "ina"): every json3 caption event's first word has no
+  leading space and `fromJson3` joined them as they were. Spaces added (not for Chinese); saved lessons are repaired when
+  opened from each word's own timing (`fixGlued` — the user's 2 lessons: 951 + 1,011 lines, 0 left), their Thai re-translated.
+  (2) **Shortcuts did nothing with the Thai keyboard on** (K types "า", S "ห", 1 "ๅ"): every shortcut now reads the key's
+  position (`keyOf(e)` = e.code) — word card, lesson, review grades, Ctrl+1–6 / L / O. Ctrl+Shift+L was also caught by Ctrl+L.
+  (3) **Man's voice**: sherpa-onnx ≥ 2.0 has no espeak — a word missing from the lexicon ("shortcuts") failed the whole clip and the
+  page fell back to the first Windows voice (David, a man). Now: English uses Kokoro v1.0 (runtime\tts\kokoro-en, made for
+  English, voice Heart by default) fed with our own phonemes (`g2p.rs`: lexicon → numbers / contractions / suffix + prefix / two
+  glued words / Wiktionary IPA / acronyms / spelling rules) — every word is spoken; the Windows fallback picks a woman's voice.
+  Measured: all test clips 190–230 Hz (female); before, some user clips were 160 Hz. Chinese voice names fixed (ids read from the
+  model: "Yunjian (ชาย)" was really a woman).
+  New (all picked by the user):
+  - **Reading view like a book** for web articles / pasted text: big title, pictures, headings, lists, quotes, Thai under each
+    paragraph, read time, progress bar, "continue where you stopped", "finished", contents menu; menu junk filtered on short pages.
+  - **Read aloud with karaoke**: the offline voice reads sentence by sentence, the spoken word lights up, next sentences made
+    ahead, page follows; voice speed in the bar; click a sentence's ▶ to start there.
+  - **Highlights (4 colours), notes, sentence cards** — hover toolbar / right-click; sentence cards in Review (sentence → Thai).
+  - **Difficulty + new words first**: "B1 · รู้ 91% · ท้าทาย" chip (CEFR from word frequency / HSK), list of the lesson's new
+    words by frequency with meaning, reading, voice, S/K/X/V keys, "I know the rest"; banner on first open; for videos too.
+  - **Library page** (Ctrl+5): Discover (VOA Learning English, News in Levels, BBC 6 Minute English podcast → AI subtitles,
+    BBC, NPR, Guardian, ScienceDaily, BBC 中文, VOA 中文, DW 中文 + own RSS / site), "know ~n %" per story, random (Simple)
+    Wikipedia; Read later (+ clock button on Home); All lessons (search, filter, sort, level, progress); Highlights & notes
+    (search, colour filter, export .md).
+  - **Translation with context**: 2–3 lines of the same thought translated together, split back by line (falls back to one line).
+  - **Stats page** (Ctrl+6): tiles, study minutes/day with goal line, known words + cards over time, reviews/day, 30-day due
+    forecast, card strength; review accuracy is recorded from now on (act.rg / act.rb).
+  - **Backups**: a zip a day (14 kept) + back up now / export / restore (safety copy first) in Settings.
+  - **Review reminder**: daily time in Settings → Windows scheduled task `prism-llearn.exe --remind`; it shows a small card only when
+    cards are due / the streak is at risk; when the app is open the inbox brings a toast instead; "review now" opens on Review.
 - 2026-11-27 — **bug hunt (fixes for 1.1.1)** — same pass Rec/Code/VoiceOpen got on 11-20. Found and fixed:
   (1) **Data loss**: `write_safe` copied the CURRENT file to `.bak` before every save — a damaged `state.json` (full disk / power cut)
   overwrote the good `.bak` on the next autosave; and when both were bad the page started empty and saved over everything. Now a

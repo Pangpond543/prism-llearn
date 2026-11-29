@@ -11,3 +11,4 @@ app/bin/*.dll
 .claude/
 # tools + models (~3 GB) live only on this PC
 app/bin/runtime/
+voice-samples/

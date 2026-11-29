@@ -48,12 +48,15 @@
   <nav id="dock-wrap"><div id="dock" class="glass refract">
     <button class="dock-btn active" data-view="home"><span data-icon="home"></span><em>หน้าแรก</em></button>
     <button class="dock-btn" data-view="learn"><span data-icon="book"></span><em>เรียน</em></button>
+    <button class="dock-btn" data-view="library"><span data-icon="globe"></span><em>คลังเรียน · ค้นพบเรื่องใหม่ (Ctrl+5)</em></button>
     <button class="dock-btn" data-view="review"><span data-icon="cards"></span><em>ทบทวน</em><b class="dock-badge" id="rv-badge"></b></button>
     <button class="dock-btn" data-view="words"><span data-icon="lang"></span><em>คลังคำ</em></button>
+    <button class="dock-btn" data-view="stats"><span data-icon="chart"></span><em>สถิติ (Ctrl+6)</em></button>
     <button class="dock-btn" data-view="keys"><span data-icon="keyboard"></span><em>คีย์ลัด (F1)</em></button>
     <i class="dock-sep"></i>
     <button class="dock-btn" id="dock-open"><span data-icon="film"></span><em>เปิดวิดีโอในเครื่อง (Ctrl+O)</em></button>
     <button class="dock-btn" id="dock-live"><span data-icon="ear"></span><em>ซับสดจากเสียงในคอม (Ctrl+Shift+L)</em></button>
+    <button class="dock-btn" id="dock-ask"><span data-icon="sparkle"></span><em>ถาม AI เรื่องภาษา (Ctrl+J)</em></button>
   </div></nav>
 
   <main id="stage">
@@ -63,6 +66,7 @@
         <div class="add-ico"><span data-icon="link"></span></div>
         <input id="add-in" type="text" spellcheck="false" autocomplete="off" placeholder="วางลิงก์ YouTube / Bilibili / TikTok / เว็บ หรือข้อความภาษาอังกฤษ / จีน แล้วกด Enter">
         <button class="pill-btn primary" id="add-go"><span data-icon="play"></span><span>เริ่มเรียน</span></button>
+        <button class="icon-btn" id="add-later" title="เก็บลิงก์นี้ไว้อ่านทีหลัง"><span data-icon="clock"></span></button>
         <button class="pill-btn" id="add-file" title="เปิดวิดีโอ + ซับจากเครื่อง (Ctrl+O)"><span data-icon="film"></span><span>ไฟล์ในเครื่อง</span></button>
       </div>
       <div class="home-top" id="home-top"></div>
@@ -96,6 +100,7 @@
             <button class="icon-btn" id="lr-close" title="ปิดบทเรียน"><span data-icon="x"></span></button>
           </div>
           <div class="lr-stats" id="lr-stats"></div>
+          <div class="lr-banner" id="lr-banner"></div>
           <div class="lr-lines" id="lr-lines"></div>
         </div>
       </div>
@@ -119,6 +124,12 @@
       </div>
       <div class="wl" id="wl"></div>
     </div></section>
+
+    <!-- ───────────── library ───────────── -->
+    <section id="view-library" class="view scroll-view"><div class="page" id="library"></div></section>
+
+    <!-- ───────────── stats ───────────── -->
+    <section id="view-stats" class="view scroll-view"><div class="page" id="stats"></div></section>
 
     <!-- ───────────── shortcuts ───────────── -->
     <section id="view-keys" class="view scroll-view"><div class="page">

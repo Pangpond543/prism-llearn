@@ -37,6 +37,7 @@ export const ICONS = {
   warn: S('<path d="M12 4l9 15.500H3z"/><path d="M12 10v4.500M12 17.300h.01"/>'),
   play: S('<path d="M8 5.500v13l10.500-6.500z"/>'),
   stop: S('<rect x="6.500" y="6.500" width="11" height="11" rx="2.500"/>'),
+  send: S('<path d="M21 3L10 14"/><path d="M21 3l-6.5 18-4-7-7-4z"/>'),
   locate: S('<circle cx="12" cy="5" r="2.300"/><circle cx="6" cy="18.500" r="2.300"/><circle cx="18" cy="18.500" r="2.300"/><path d="M12 7.300v4.200M12 11.500l-5 4.900M12 11.500l5 4.900"/>'),
   image: S('<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.7"/><path d="M4 17l4.5-4.5 3.5 3.5 3-3 5 5"/>'),
   badge: S('<path d="M12 3.5l7 4v9l-7 4-7-4v-9z"/><path d="M12 12l7-4.300M12 12v8.300M12 12L5 7.700"/>'),

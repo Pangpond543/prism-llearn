@@ -66,3 +66,57 @@
   failure; a successful update prints "Updated yt-dlp to …". Tests: `PRISM_NOYTUPDATE=1` so a test never changes the user's runtime.
 - yt-dlp without `--socket-timeout` can wait for ever on a stalled connection (the page spinner never ends).
 - `llrun.sh` needs `app/bin-test/` (exe + WebView2Loader.dll copied from app/bin) — it is NOT in .gitignore: delete it after tests.
+
+## 2026-11-29 (voice, shortcuts, captions, reading)
+- **sherpa-onnx ≥ 2.0 has no espeak-ng**: a word not in the lexicon is skipped ("OOV word skipped"), and a clip that is only
+  that word FAILS → the page used to fall back to the first Windows voice = David (a man). English now goes through `g2p.rs` →
+  `SherpaOnnxOfflineTtsGenerateWithConfig` with `phoneme_codepoints` (struct `GenCfg` must match c-api.h v2.0.3).
+  Kokoro symbols: A=eɪ I=aɪ W=aʊ Y=ɔɪ O=oʊ, ᵊ ᵻ ɾ; stress mark right before the vowel. Only symbols in tokens.txt.
+- Kokoro speaker ids: read them from the model (`speaker_names` / `id2speaker` strings inside model.onnx) — v1.1-zh: 0–2 English,
+  3–57 zf (women), 58–102 zm (men). The old list called sid 50 a man; it is zf_086.
+- Kokoro v1.0 on the CPU: ~3–4 s for a 130-letter sentence (4 threads) — read-aloud prepares the next 2 sentences ahead.
+- runtime\tts\kokoro-en is +367 MB in the release (stage-runtime copies all of runtime) — keep every release file < 2 GB.
+- **Shortcuts must use `keyOf(e)` (e.code), never e.key**: with the Thai layout K = "า", S = "ห", 1 = "ๅ", - = "ข".
+  Test with `keycode:KeyK|า` (PRISM_ACT), not only `key:k`.
+- YouTube json3 auto captions: the first seg of every event has no leading space — join with a space (not Chinese).
+- `.lr.reading .cue.sent { display: flex }` (old reading list) beat `.book .cue.sent` — the book rules are `.lr .book …`.
+- A dialog wider than 430 px needs `.modal-card:has(.x) { width: auto }`.
+- Restoring a backup: the page must stop saving first (`lockSaves(true)`), or the next autosave writes the old state back.
+- Reminder runs (`--remind`) never take the single-instance mutex (they only `OpenMutexW` to see if the app runs) and the main
+  window is created in code (`"create": false` in tauri.conf.json), so a reminder never loads the app. Tests: `PRISM_NOTASK=1`
+  (no Task Scheduler changes) + `PRISM_OFFSCREEN=1` (the card is off-screen).
+- PRISM_ACT acts run again after a page reload — a restore test loops until the runner kills it (expected).
+- Feeds: The Guardian marks pictures as `<media:content url width>` with no type; VOA puts them in `<enclosure type=image>`.
+
+## Local AI models (2026-11-29)
+- **Backslash escapes in `python - <<'EOF'` patches came out as real newlines** (`'\\n'` → a line break inside a JS string /
+  regex and a Rust string) — write patch scripts with the Write tool (raw strings) or use Edit for anything with `
+`; then
+  `node --check` (copy to a .mjs first) / cargo check.
+- VRAM: WMI `AdapterRAM` stops at 4 GB — read `HardwareInformation.qwMemorySize` under the display class key (models.rs `hw()`).
+  Show it in GiB (8 GB card = 8176 MB; decimal shows "8.6 GB"). `PRISM_HW=<vram GB>,<ram GB>` pretends to be another PC.
+- llama.cpp b12651: `-fit on -fitt 512` (no -ngl) keeps on the card what fits; `-rea off` + `chat_template_kwargs.enable_thinking=false`
+  stops Qwen3.5 from thinking. The server log at default verbosity does not say how many layers were offloaded.
+- Two llama-servers share the card: tr.rs `BUSY` and chat.rs `GEN` are always taken in the order BUSY → GEN (chat asks the
+  translator to leave *before* locking GEN; the translator asks the chat model to leave before locking `SRV`, because `tr_state`
+  is a sync command and must never wait for an answer).
+- Hugging Face downloads stall now and then and curl exits 0 with a short file — always check the exact size (models.rs does).
+- `sherpa-onnx-offline-tts.exe` garbles Chinese in argv (prints "??") — make voice samples with the Python package of the same
+  version (venv in `%USERPROFILE%\PrismLLearnBuild\ttsenv`, sherpa-onnx 2.0.3).
+- Voice packs are `.tar.bz2` — `%SystemRoot%\System32\tar.exe -xjf` unpacks them (no extra tool); check the "BZh" magic first.
+  Baker's dataset (data-baker) is for non-commercial use only — fine for this free app, say so if the app is ever sold.
+- Test downloads into a separate runtime: a folder with copies of the tts DLLs + directory junctions (`mklink /J`) to the real
+  llama / dict / whisper / kokoro folders, `PRISM_RUNTIME` pointing there. **Remove the junctions with `rmdir` before deleting
+  the folder** — `rm -rf` through a junction can delete the real files.
+- Ask-AI tools (Qwen3.5 9B, llama.cpp b12651 — jinja is on by default, `tools` just works, also streamed as `delta.tool_calls`
+  pieces): with a plain prompt the model answered questions about the learner's data from its imagination ("เรียนต่อเนื่องมา
+  14 วัน"). The rules in agent.js `RULES` ("you can SEE NOTHING … any number you write without a tool result is made up")
+  fixed it (20 / 20). Keep tools taking a *word*, not an id (it passed "apple" as card_id), and tell it to call add / delete
+  straight away (it asked "ต้องการให้เพิ่มไหม" itself instead). Re-run a question set after changing RULES or the model.
+- Lesson text from web pages reaches the model through tool results — treat it as untrusted: every tool that changes data
+  must go through `ui.confirm` (the learner's button), never straight from the model.
+- `extract.mjs` lists Thai strings that exist in *another* app's lang-en.js under "reuse" — those are still missing here
+  ("บรรทัด {}", "หยุด" were Thai in the English UI). Add them too.
+- select.js (from Prism Cam) listens for keys on `window` in the capture phase: call `startSelects()` BEFORE the app adds its
+  own capture handlers, and use `stopImmediatePropagation`, or Esc / space reach the app too. A panel that rebuilds on a timer
+  closes the open list — check `selectOpen()` first.

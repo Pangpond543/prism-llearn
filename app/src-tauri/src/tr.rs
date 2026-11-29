@@ -1,4 +1,4 @@
-// Offline sentence translation: TranslateGemma 4B (runtime\models\*.gguf) in llama.cpp's llama-server (Vulkan → the
+// Offline sentence translation: TranslateGemma 4B or 12B (models.rs, runtime\models\*.gguf) in llama.cpp's llama-server (Vulkan → the
 // graphics card; CPU if the card can't). The server starts on first use, stays warm while the user is learning and is
 // unloaded after IDLE of no work. Every result is cached on disk (cache\tr\*.txt) so a line is translated only once.
 use crate::util::{self, lock, log};
@@ -17,96 +17,40 @@ static NO_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 static BORROW: Mutex<Option<(u16, bool)>> = Mutex::new(None);
 static NO_BORROW: Mutex<Option<Instant>> = Mutex::new(None);
 use crate::llama_share as share;
+use crate::models;
 fn share_on() -> bool { std::env::var("PRISM_NOSHARE").is_err() }
 const IDLE: Duration = Duration::from_secs(15 * 60);
 
+/// The chosen translator (models.rs), when it is on disk.
 fn model() -> Option<std::path::PathBuf> {
-    let d = util::runtime().join("models");
-    let mut v: Vec<_> = std::fs::read_dir(&d).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "gguf") && p.file_name().map_or(false, |n| n.to_string_lossy().to_lowercase().contains("translategemma"))).collect();
-    v.sort();
-    v.pop()
+    let m = models::get(&models::chosen("tr"))?;
+    models::have(m).then(|| models::path(m))
 }
+fn cur() -> &'static models::Model { models::get(&models::chosen("tr")).unwrap_or(&models::LIST[0]) }
 /* --------------------------------------------------------- model download */
-// The model (2.5 GB) is not in the GitHub download (2 GB per-file limit, and updates stay small): the first time,
-// the user presses "download" on Home and it comes from Hugging Face (free) — same file and code as Prism Shot.
-static DL: Mutex<Option<Value>> = Mutex::new(None);
-const MODEL_FILE: &str = "translategemma-4b-it-Q4_K_M.gguf";
-const MODEL_URL: &str = "https://huggingface.co/bullerwins/translategemma-4b-it-GGUF/resolve/main/translategemma-4b-it-Q4_K_M.gguf";
-const MODEL_SIZE: f64 = 2_489_909_312.0;
-pub fn download() -> Value {
-    if model().is_some() { return json!({ "ok": true, "have": true }); }
-    if lock(&DL).as_ref().map_or(false, |v| v.get("error").is_none()) { return json!({ "ok": true, "already": true }); }
-    let dir = util::runtime().join("models");
-    let _ = std::fs::create_dir_all(&dir);
-    let part = dir.join(format!("{MODEL_FILE}.part"));
-    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    // a full disk would stop curl half-way with a "network" error: check first (+200 MB to spare)
-    let need = (MODEL_SIZE as u64).saturating_sub(have) + 200_000_000;
-    let free = util::free_space(&dir);
-    if free > 0 && free < need {
-        log(&format!("tr: not enough disk space ({free} free, {need} needed)"));
-        *lock(&DL) = Some(json!({ "error": "disk", "f": have as f64 / MODEL_SIZE, "need": need }));
-        return json!({ "ok": false, "reason": "disk" });
-    }
-    *lock(&DL) = Some(json!({ "f": have as f64 / MODEL_SIZE }));
-    std::thread::spawn(move || {
-        let fin = dir.join(MODEL_FILE);
-        let finish = |len: u64| -> bool {
-            // exactly the right size and a real GGUF file — never keep an error page or a doubled file as the model
-            if len != MODEL_SIZE as u64 { return false; }
-            let mut head = [0u8; 4];
-            let real = std::fs::File::open(&part).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head)).is_ok() && &head == b"GGUF";
-            if !real { log("tr: downloaded file is not a GGUF model — removed"); let _ = std::fs::remove_file(&part); return false; }
-            match std::fs::rename(&part, &fin) {
-                Ok(_) => { *lock(&DL) = None; *lock(&STATE) = "off"; log("tr: model downloaded"); true }
-                Err(e) => { log(&format!("tr: rename failed: {e}")); *lock(&DL) = Some(json!({ "error": "disk" })); true }
-            }
-        };
-        // a .part that is already complete (the app closed during the last second) — curl -C would answer 416
-        if finish(have) { return; }
-        if have > MODEL_SIZE as u64 { let _ = std::fs::remove_file(&part); } // broken: start again
-        let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())).join("System32").join("curl.exe");
-        let mut c = util::hidden(&curl);
-        // -C - resumes a half-finished download (closed app, lost Wi-Fi); --fail = an HTTP error page is never written into the model
-        c.args(["-sL", "--fail", "--proto", "=https", "--proto-redir", "=https", "--speed-limit", "1024", "--speed-time", "60", "-C", "-", "--retry", "3", "-o"]).arg(&part).arg(MODEL_URL);
-        let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => { log(&format!("tr: download spawn failed: {e}")); *lock(&DL) = Some(json!({ "error": "spawn" })); return; } };
-        util::kill_with_us(&child);
-        log("tr: model download started");
-        loop {
-            if let Ok(Some(st)) = child.try_wait() {
-                let len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-                if finish(len) { return; }
-                // curl exit 23 = could not write (disk full); 22 = HTTP error; others = network
-                let free = util::free_space(&dir);
-                let why = if st.code() == Some(23) || (free > 0 && free < 50_000_000) { "disk" } else { "network" };
-                log(&format!("tr: download stopped ({st}) at {len} bytes → {why}"));
-                *lock(&DL) = Some(json!({ "error": why, "f": len as f64 / MODEL_SIZE }));
-                return;
-            }
-            let f = std::fs::metadata(&part).map(|m| m.len() as f64 / MODEL_SIZE).unwrap_or(0.0);
-            *lock(&DL) = Some(json!({ "f": f.min(1.0) }));
-            std::thread::sleep(Duration::from_millis(700));
-        }
-    });
-    json!({ "ok": true })
-}
+// No translator ships in the GitHub download (2 GB per-file limit, and updates stay small): the first time, the user
+// presses "download" on Home and it comes from Hugging Face (free). Downloads live in models.rs (also used by the chat).
+pub fn download() -> Value { models::download(cur().id) }
 
 pub fn state() -> Value {
     let s = *lock(&STATE);
+    let m = cur();
     if model().is_none() {
-        if let Some(d) = lock(&DL).clone() {
-            let f = d["f"].as_f64().unwrap_or(0.0);
-            return json!({ "state": if d.get("error").is_some() { "dlfail" } else { "downloading" }, "f": f, "error": d["error"], "size": MODEL_SIZE });
-        }
-        // a .part file = a download that was interrupted last time
-        let part = util::runtime().join("models").join(format!("{MODEL_FILE}.part"));
-        let f = std::fs::metadata(&part).map(|m| m.len() as f64 / MODEL_SIZE).unwrap_or(0.0);
-        return json!({ "state": "nomodel", "f": f, "size": MODEL_SIZE });
+        let d = models::state(m);
+        let st = match d["st"].as_str().unwrap_or("none") { "downloading" => "downloading", "dlfail" => "dlfail", _ => "nomodel" };
+        return json!({ "state": st, "f": d["f"], "error": d["error"], "size": m.size, "model": m.id });
     }
-    json!({ "state": if s == "off" && model().is_none() { "nomodel" } else { s }, "gpu": lock(&SRV).as_ref().map(|s| s.gpu).or_else(|| lock(&BORROW).map(|b| b.1)), "borrowed": lock(&BORROW).is_some() })
+    json!({ "state": s, "gpu": lock(&SRV).as_ref().map(|s| s.gpu).or_else(|| lock(&BORROW).map(|b| b.1)), "borrowed": lock(&BORROW).is_some(), "model": m.id })
 }
+/// The user picked another translator: stop the running one so the next line uses the new model.
+pub fn switch() { let _b = lock(&BUSY); stop(); NO_GPU.store(false, std::sync::atomic::Ordering::Relaxed); }
+/// The chat model needs the graphics card: wait for the line being translated, then unload the translator.
+pub fn release_gpu() { let _b = lock(&BUSY); if lock(&SRV).is_some() { log("tr: unloaded to make room for the chat model"); stop(); } }
 
 fn start() -> Option<u16> {
+    // one model on the card at a time when both do not fit (8 GB cards): the chat model makes room (before SRV is
+    // locked — tr_state reads it from the page and must never wait for a chat answer)
+    if lock(&SRV).is_none() && model().is_some() && !models::both_fit() { crate::chat::release_gpu(); }
     let mut g = lock(&SRV);
     if let Some(s) = g.as_mut() {
         if s.child.try_wait().ok().flatten().is_none() { return Some(s.port); }
@@ -131,7 +75,8 @@ fn start() -> Option<u16> {
     let mut c = util::hidden(&dir.join("llama-server.exe"));
     c.current_dir(&dir).arg("-m").arg(&m)
         .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-c", &share::CTX.to_string(), "-np", "1", "-t", &threads, "--no-webui"])
-        .args(if gpu { ["-ngl", "99"] } else { ["-ngl", "0"] })
+        // the small 4B model always fits; bigger ones let llama.cpp keep on the card what fits (-fit) and run the rest on the CPU
+        .args(if !gpu { vec!["-ngl", "0"] } else if cur().id == "tr4" { vec!["-ngl", "99"] } else { vec!["-fit", "on", "-fitt", "512"] })
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     match c.spawn() {
         Ok(child) => {
@@ -196,12 +141,13 @@ pub fn translate(a: &Value) -> Value {
     let tgt = a["tgt"].as_str().unwrap_or("th");
     if text.is_empty() { return json!({ "ok": true, "text": "" }); }
     if text.chars().count() > 1500 { return json!({ "ok": false, "reason": "long" }); }
-    let key = util::hash(&format!("tg4|{src}|{tgt}|{text}"));
+    // "tg4" = the 4B model (same key as Prism Shot, which reads our cache); each other model has its own cache
+    let key = util::hash(&format!("{}|{src}|{tgt}|{text}", match cur().id { "tr4" => "tg4", "tr12s" => "tg12s", _ => "tg12" }));
     let cdir = util::cache_dir().join("tr");
     let cf = cdir.join(format!("{key}.txt"));
     if let Ok(s) = std::fs::read_to_string(&cf) { return json!({ "ok": true, "text": s, "cached": true }); }
     // Prism Shot translated this exact text already
-    if share_on() { if let Some(s) = share::other_cache("com.prism.shot", &key) { let _ = std::fs::create_dir_all(&cdir); let _ = std::fs::write(&cf, &s); return json!({ "ok": true, "text": s, "cached": true }); } }
+    if share_on() && cur().id == "tr4" { if let Some(s) = share::other_cache("com.prism.shot", &key) { let _ = std::fs::create_dir_all(&cdir); let _ = std::fs::write(&cf, &s); return json!({ "ok": true, "text": s, "cached": true }); } }
     *lock(&LAST) = Some(Instant::now());
     let _b = lock(&BUSY);
     let t0 = Instant::now();
@@ -231,10 +177,21 @@ pub fn translate(a: &Value) -> Value {
     }
     match r.ok().and_then(|b| serde_json::from_str::<Value>(&b).ok()) {
         Some(v) => {
-            let out = v["content"].as_str().unwrap_or("").trim().to_string();
+            let out = tidy(v["content"].as_str().unwrap_or("").trim(), tgt);
             if !out.is_empty() { let _ = std::fs::create_dir_all(&cdir); let _ = std::fs::write(&cf, &out); }
             json!({ "ok": true, "text": out, "ms": t0.elapsed().as_millis() as u64 })
         }
         None => { log("tr: request failed"); json!({ "ok": false, "reason": "fail" }) }
     }
+}
+
+/// 12B leftovers (tested 2026-11-29): a Chinese full stop at the end of a Thai / English line, and "ครับ/ค่ะ" written
+/// as both polite endings at once.
+fn tidy(s: &str, tgt: &str) -> String {
+    let mut t = s.to_string();
+    for both in ["(ครับ/ค่ะ)", "(ค่ะ/ครับ)", "ครับ/ค่ะ", "ค่ะ/ครับ"] { t = t.replace(both, ""); }
+    if tgt != "zh" && tgt != "zh-Hant" {
+        t = t.lines().map(|l| l.trim_end().trim_end_matches('。').trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    }
+    t.trim().to_string()
 }

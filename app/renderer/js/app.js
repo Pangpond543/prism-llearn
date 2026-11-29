@@ -1,16 +1,21 @@
 // Prism LLearn — page entry: Prism shell (title bar, TH/EN, theme, About/update), views, keys, drag & drop, test hooks.
-import { api, native, T, lang, theme, setTheme, savedTheme, setLook, savedLook, remember, toast, htmlBox, promptBox, hideCtx, esc, $, bus } from './core.js';
+import { api, native, T, lang, theme, setTheme, savedTheme, setLook, savedLook, remember, toast, htmlBox, promptBox, hideCtx, esc, $, bus, keyOf } from './core.js';
 import { icon, hydrateIcons } from './icons.js';
 import { translateDom, tr } from './i18n.js';
 import { startBackground } from './bg.js';
 import { S, loadState, save, saveNow, setView, streak } from './store.js';
-import { addCard, findCard, lookup } from './words.js';
+import { addCard, findCard, lookup, initVoice } from './words.js';
 import { openLink, openText, addTextSource, openFiles, openSource, initReader, lessonKey, current, closeLesson, pauseIfPlaying, playCue } from './reader.js';
 import { wordKey, wordOpen, closeWord } from './popup.js';
 import { renderReviewHome, reviewKey, counts, inSession, leaveReview } from './review.js';
 import { renderHome, placement, renderStatus } from './home.js';
 import { renderWords, initWords } from './wordlist.js';
 import { resumeQueue, openLive } from './asr.js';
+import { renderLibrary, initLibrary, addLater } from './library.js';
+import { renderStats } from './stats.js';
+import { initBackup, initRemind, remindNow } from './care.js';
+import { startSelects } from './select.js';
+import { initAsk, openAsk, closeAsk, askOpen } from './ai.js';
 
 addEventListener('error', (e) => api.invoke('app:log', 'JS error: ' + e.message + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
 addEventListener('unhandledrejection', (e) => api.invoke('app:log', 'JS rejection: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason)));
@@ -36,6 +41,8 @@ async function takeInbox() {
         addCard({ lang: it.lang, head: it.head, show: it.show || it.head, read, mean: it.mean || (old && old.mean) || '', en: it.en || '', ex: it.ex || '', exTh: it.exTh || '', src: src ? { kind: 'text', id: src.id, title: src.title } : (old ? old.src : null) });
         n++; last = it.show || it.head;
       } else if (it.type === 'lesson' && it.text) lesson = it;
+      else if (it.type === 'remind') remindNow(it, (v) => showView(v));
+      else if (it.type === 'go' && it.view) showView(it.view);
     }
     if (n) { await saveNow(); toast(n === 1 ? T`รับคำจาก Prism Shot: ${last}` : T`รับคำจาก Prism Shot ${n} คำ`, { kind: 'ok' }); }
     if (lesson) {
@@ -109,7 +116,7 @@ async function showInfo() {
 }
 
 /* ------------------------------------------------------------ views */
-const VIEWS = ['home', 'learn', 'review', 'words', 'keys'];
+const VIEWS = ['home', 'learn', 'review', 'words', 'library', 'stats', 'keys']; // Ctrl+1…6 in this order
 let view = 'home';
 function showView(v) {
   if (!VIEWS.includes(v)) v = 'home';
@@ -125,10 +132,12 @@ function showView(v) {
   if (v === 'words') renderWords();
   if (v === 'learn' && !current()) renderRecentMini();
   if (v === 'keys') renderKeys();
+  if (v === 'library') renderLibrary();
+  if (v === 'stats') renderStats();
   renderCrumbs();
 }
 function renderCrumbs() {
-  const names = { home: T`หน้าแรก`, learn: T`เรียน`, review: T`ทบทวน`, words: T`คลังคำ`, keys: T`คีย์ลัด` };
+  const names = { home: T`หน้าแรก`, learn: T`เรียน`, review: T`ทบทวน`, words: T`คลังคำ`, library: T`คลังเรียน`, stats: T`สถิติ`, keys: T`คีย์ลัด` };
   const r = current();
   $('crumbs').innerHTML = `<span class="crumb last">${esc(names[view])}</span>${view === 'learn' && r ? `<span class="crumb-sep">›</span><span class="crumb last">${esc(r.src.title.slice(0, 60))}</span>` : ''}`;
 }
@@ -149,6 +158,12 @@ function renderRecentMini() {
   box.querySelectorAll('[data-id]').forEach((b) => { b.onclick = () => openSrc(b.dataset.id); });
 }
 async function openSrc(id) { showView('learn'); await openSource(id); renderCrumbs(); }
+function flashSent(i) {
+  const el = document.querySelector(`#lr-lines .cue[data-i="${i}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: 'center' });
+  el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1800);
+}
 async function go(input) {
   const v = String(input || '').trim();
   if (!v) return;
@@ -165,12 +180,21 @@ async function pickFile() {
   renderCrumbs();
 }
 
+/** the line being learnt, for the ask-AI panel (no lesson → a free chat) */
+function askCtx() {
+  const R = current();
+  if (view !== 'learn' || !R || !R.d || !R.d.cues.length) return {};
+  const c = R.d.cues[Math.max(0, R.idx)];
+  return c ? { lang: R.src.lang, sentence: c.t, tr: c.te || c.th || '', title: R.src.title } : {};
+}
 /* ------------------------------------------------------------ shortcuts */
 const KEYS = [
-  [T`ทั่วไป`, [['F1', T`หน้าคีย์ลัด`], ['Ctrl+1 … 4', T`หน้าแรก / เรียน / ทบทวน / คลังคำ`], ['Ctrl+L', T`วางลิงก์ใหม่`], ['Ctrl+O', T`เปิดวิดีโอในเครื่อง`], ['Ctrl+V', T`วางลิงก์ / ข้อความ (นอกช่องพิมพ์) แล้วเริ่มเรียนทันที`], ['Ctrl+Shift+L', T`ซับสดจากเสียงในคอม`]]],
-  [T`หน้าเรียน`, [['Space', T`เล่น / หยุด (บทความ: อ่านให้ฟัง)`], ['← / →', T`บรรทัดก่อน / ถัดไป`], ['Enter', T`ฟังบรรทัดนี้อีกครั้ง`], ['R', T`วนบรรทัดนี้`], ['A', T`หยุดทุกครั้งที่จบบรรทัด`], ['D', T`ฝึกฟังแล้วพิมพ์ตาม`], ['T', T`แสดง / ซ่อนคำแปลไทย`], ['+ / -', T`ขนาดตัวอักษร`], [T`ลากเลือกหลายคำ`, T`ดูความหมายทั้งวลี`]]],
+  [T`ทั่วไป`, [['F1', T`หน้าคีย์ลัด`], ['Ctrl+1 … 6', T`หน้าแรก / เรียน / ทบทวน / คลังคำ / คลังเรียน / สถิติ`], ['Ctrl+L', T`วางลิงก์ใหม่`], ['Ctrl+O', T`เปิดวิดีโอในเครื่อง`], ['Ctrl+V', T`วางลิงก์ / ข้อความ (นอกช่องพิมพ์) แล้วเริ่มเรียนทันที`], ['Ctrl+Shift+L', T`ซับสดจากเสียงในคอม`], ['Ctrl+J', T`ถาม AI เรื่องภาษา (เปิด / ปิดแผง)`]]],
+  [T`หน้าเรียน`, [['Space', T`เล่น / หยุด (บทความ: อ่านให้ฟัง)`], ['← / →', T`บรรทัดก่อน / ถัดไป`], ['Enter', T`ฟังบรรทัดนี้อีกครั้ง`], ['R', T`วนบรรทัดนี้`], ['A', T`หยุดทุกครั้งที่จบบรรทัด`], ['D', T`ฝึกฟังแล้วพิมพ์ตาม`], ['T', T`แสดง / ซ่อนคำแปล (จีน: ไทย › อังกฤษ › ทั้งสอง › ปิด)`], ['Q', T`ถาม AI เรื่องบรรทัดนี้`], ['+ / -', T`ขนาดตัวอักษร`], [T`ลากเลือกหลายคำ`, T`ดูความหมายทั้งวลี`]]],
+  [T`อ่านบทความ`, [['Space', T`อ่านออกเสียง (ไฮไลต์ทีละคำ) / หยุด`], ['← / →', T`ประโยคก่อน / ถัดไป`], [T`ชี้ที่ประโยค`, T`ไฮไลต์ 4 สี · จดโน้ต · เก็บเป็นการ์ด · อ่านจากตรงนี้`], [T`คลิกขวาที่ประโยค`, T`เมนูเดียวกัน`], ['T', T`แสดง / ซ่อนคำแปลไทย`]]],
+  [T`คำใหม่ก่อนเรียน`, [['S', T`เก็บเป็นบัตรคำ`], ['K', T`รู้แล้ว`], ['X', T`ข้าม`], ['V', T`ฟังเสียง`], ['↑ / ↓', T`คำก่อน / ถัดไป`]]],
   [T`ซับด้วย AI`, [['E', T`เปิด / ปิดโหมดแก้ซับ (คลิกบรรทัดเพื่อแก้)`], ['Enter', T`บันทึกบรรทัดที่แก้`], ['Ctrl+Enter', T`แยกบรรทัดตรงเคอร์เซอร์`], ['Ctrl+Z', T`ย้อนการแก้ซับ`], [T`Shift+คลิกเวลา`, T`เลือกหลายบรรทัดให้ AI ฟังใหม่`], ['Esc', T`ยกเลิกการเลือก / ออกจากโหมดแก้`]]],
-  [T`กล่องคำศัพท์`, [['S', T`เก็บเป็นบัตรคำ`], ['K', T`รู้แล้ว (เลิกไฮไลต์)`], ['X', T`ข้าม (เช่น ชื่อคน)`], ['V', T`ฟังเสียงคำ`], ['P', T`ฟังประโยคจากคลิป`], ['Esc', T`ปิด`]]],
+  [T`กล่องคำศัพท์`, [['S', T`เก็บเป็นบัตรคำ`], ['K', T`รู้แล้ว (เลิกไฮไลต์)`], ['X', T`ข้าม (เช่น ชื่อคน)`], ['V', T`ฟังเสียงคำ`], ['P', T`ฟังประโยคจากคลิป`], ['Q', T`ถาม AI เรื่องคำนี้`], ['Esc', T`ปิด`]]],
   [T`ทบทวน`, [['Space', T`ดูความหมาย`], ['1 2 3 4', T`ลืม / ยาก / จำได้ / ง่ายมาก`], ['Enter', T`จำได้`], ['V', T`ฟังเสียง`], ['P', T`ฟังจากคลิป`], ['Esc', T`พักไว้ก่อน`]]],
   [T`ฟังแล้วพิมพ์`, [['Enter', T`ตรวจ / บรรทัดถัดไป`], ['Tab', T`ฟังซ้ำ`], ['Ctrl+H', T`ใบ้`], ['Ctrl+← / →', T`บรรทัดก่อน / ข้าม`], ['Shift+Enter', T`ลองบรรทัดนี้ใหม่`], ['Esc', T`เลิกฝึก`]]],
 ];
@@ -180,10 +204,13 @@ function renderKeys() {
 function onKey(e) {
   if (e.key === 'F1') { e.preventDefault(); showView('keys'); return; }
   if (wordOpen() && wordKey(e)) return;
-  if (e.ctrlKey && !e.shiftKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); showView(VIEWS[+e.key - 1]); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'l') { e.preventDefault(); showView('home'); $('add-in').focus(); $('add-in').select(); return; }
-  if (e.ctrlKey && e.key.toLowerCase() === 'o') { e.preventDefault(); pickFile(); return; }
-  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); openLive(); return; }
+  const k = keyOf(e);
+  if (e.ctrlKey && !e.shiftKey && /^[1-6]$/.test(k)) { e.preventDefault(); showView(VIEWS[+k - 1]); return; }
+  if (e.ctrlKey && e.shiftKey && k === 'l') { e.preventDefault(); openLive(); return; }
+  if (e.ctrlKey && k === 'l') { e.preventDefault(); showView('home'); $('add-in').focus(); $('add-in').select(); return; }
+  if (e.ctrlKey && k === 'o') { e.preventDefault(); pickFile(); return; }
+  if (e.ctrlKey && !e.shiftKey && k === 'j') { e.preventDefault(); if (askOpen()) closeAsk(); else openAsk(askCtx()); return; }
+  if (e.key === 'Escape' && askOpen() && $('modal').classList.contains('hidden')) { e.preventDefault(); closeAsk(); return; }
   if ($('modal').classList.contains('hidden') === false) return;
   if (view === 'learn' && lessonKey(e)) return;
   if (view === 'review' && reviewKey(e)) return;
@@ -244,9 +271,12 @@ async function boot() {
   });
   addEventListener('pointerdown', (e) => { if (!e.target.closest('#ctx')) hideCtx(); }, true);
   addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea, [contenteditable=true], .lr-lines, .lr-cap')) e.preventDefault(); });
+  startSelects(); // before onKey: an open dropdown gets the keys first
   addEventListener('keydown', onKey, true);
 
   await loadState();
+  await initVoice();
+  initBackup(); initRemind();
   document.querySelectorAll('.dock-btn[data-view]').forEach((b) => { b.onclick = () => showView(b.dataset.view); });
   $('dock-open').onclick = pickFile; $('dock-live').onclick = () => openLive(); $('add-file').onclick = pickFile; $('lr-file').onclick = pickFile;
   for (const [inp, btn] of [['add-in', 'add-go'], ['add-in2', 'add-go2']]) {
@@ -265,12 +295,18 @@ async function boot() {
   initReader({ onOpen: () => { renderCrumbs(); renderRecentMini(); } });
   initWords();
   bus.on('go', (v) => showView(v));
+  bus.on('open-link', (u) => go(u));
+  initLibrary();
+  initAsk();
+  $('dock-ask').onclick = () => (askOpen() ? closeAsk() : openAsk(askCtx()));
+  $('add-later').onclick = () => { const v = $('add-in').value.trim(); if (!v) { $('add-in').focus(); return toast(T`วางลิงก์ในช่องก่อน แล้วกดปุ่มนี้เพื่อเก็บไว้อ่านทีหลัง`); } $('add-in').value = ''; addLater(v); };
   bus.on('open-source', (id) => openSrc(id));
   bus.on('goto-source', async (src) => {
     if (!src || !S.sources.some((s) => s.id === src.id)) return toast(T`บทเรียนนี้ถูกลบไปแล้ว`);
     await openSrc(src.id);
     const r = current();
     if (r && src.t0 !== undefined) { const i = r.d.cues.findIndex((c) => c.s === src.t0); if (i >= 0) setTimeout(() => playCue(i), 600); }
+    else if (r && src.i !== undefined) setTimeout(() => flashSent(src.i), 500); // a sentence of an article (card / highlight)
   });
   bus.on('open-lesson', () => renderCrumbs());
   bus.on('sources', () => { if (view === 'home') renderHome(); });
@@ -286,7 +322,7 @@ async function boot() {
   addEventListener('dragover', (e) => { e.preventDefault(); });
   addEventListener('drop', (e) => { e.preventDefault(); const t = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain'); if (t) go(t.split('\n')[0]); });
 
-  showView(S.ui.view === 'learn' ? 'home' : S.ui.view || 'home');
+  showView((await api.invoke('about:info')).review ? 'review' : S.ui.view === 'learn' ? 'home' : S.ui.view || 'home'); // --review: opened from a reminder
   api.invoke('app:ready');
   setTimeout(() => resumeQueue(), 2500); // AI subtitle jobs that were not finished continue
   // words and texts sent from Prism Shot: now, when the window gets focus, and every few seconds
@@ -318,6 +354,9 @@ async function boot() {
     else if (cmd === 'cue') playCue(+arg || 0);
     else if (cmd === 'click') { const el = document.querySelector(decodeURIComponent(arg)); if (el) { el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); el.click(); } }
     else if (cmd === 'key') document.body.dispatchEvent(new KeyboardEvent('keydown', { key: arg === 'space' ? ' ' : arg, bubbles: true }));
+    else if (cmd === 'keycode') { const [code, key] = decodeURIComponent(arg).split('|'); document.body.dispatchEvent(new KeyboardEvent('keydown', { code, key: key || '', bubbles: true })); } // keycode:KeyK|า = K on a Thai keyboard
+    else if (cmd === 'ev') { const [type, css] = decodeURIComponent(arg).split('|'); const el = document.querySelector(css); if (el) { const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: r.left + 5, clientY: r.top + 5 })); } } // ev:contextmenu|.book .cue
+    else if (cmd === 'logstate') api.invoke('app:log', 'state ' + JSON.stringify({ words: Object.keys(S.words).length, cards: S.cards.length, known: Object.values(S.words).filter((w) => w.s === 2).length, hl: (S.hl || []).length, later: ((S.lib || {}).later || []).length }));
     else if (cmd === 'placement') placement(arg || 'en');
     else if (cmd === 'review') { showView('review'); }
     else if (cmd === 'rvstart') { showView('review'); (await import('./review.js')).start(); }
@@ -328,9 +367,11 @@ async function boot() {
     else if (cmd === 'edit') { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true })); }
     else if (cmd === 'editcue') { const el = document.querySelector(`#lr-lines .cue[data-i="${+arg || 0}"] .cue-t`); if (el) el.click(); }
     else if (cmd === 'shiftcue') { const el = document.querySelector(`#lr-lines .cue[data-i="${+arg || 0}"] .cue-time`); if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); }
+    else if (cmd === 'ask') { await openAsk(); const q = document.querySelector('#aip-q'); if (q && arg) { q.value = decodeURIComponent(arg); document.querySelector('#aip-send').click(); } }
     else if (cmd === 'aidialog') { const b = document.querySelector('[data-ai="start"]'); if (b) b.click(); }
-    else if (cmd === 'scroll') { const l = document.getElementById('lr-lines'); if (l) l.scrollTop = +arg || 0; }
+    else if (cmd === 'scroll') { const l = document.querySelector('#modal:not(.hidden) .modal-card') || document.getElementById('lr-lines'); if (l) l.scrollTop = +arg || 0; } // an open dialog first
     else if (cmd === 'shot') api.invoke('app:log', 'shot point ' + arg);
+    else if (cmd === 'tts') { const [m, sid, text] = decodeURIComponent(arg).split('|'); const r = await api.invoke('tts:say', { text, model: m, sid: +sid, sid11: 0, speed: 1 }); api.invoke('app:log', 'tts test ' + m + ' ' + sid + ' ' + JSON.stringify(r)); }
     else if (cmd === 'quit') { closeLesson(); await saveNow(); api.invoke('win:close'); }
   }
 }

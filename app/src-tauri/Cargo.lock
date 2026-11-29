@@ -2476,7 +2476,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "prism-llearn"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "libloading 0.8.9",
  "serde",
